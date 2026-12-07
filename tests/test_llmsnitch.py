@@ -608,8 +608,10 @@ def test_gate_operational_when_empty():
 def test_health_formula():
     assert gate.health(0, 0) == 100          # no calls -> nothing failed
     assert gate.health(10, 0) == 100
-    assert gate.health(10, 5) == 35           # 100 - 15 - 50
-    assert gate.health(2, 2) == 0             # floored at 0
+    assert gate.health(100, 4) == 88         # rate=4%, 100 - 3*4 = 88
+    assert gate.health(6000, 200) == 90      # rate≈3.33%, 100 - 3*3.33 ≈ 90
+    assert gate.health(10, 5) == 0           # rate=50%, floored at 0
+    assert gate.health(2, 2) == 0            # rate=100%, floored at 0
 
 
 def test_config_per_key_fallback(tmp=None):
@@ -634,17 +636,30 @@ def test_setup_refuses_inside_claude_and_snapshots():
         rc = setup_cmd.run(True, out, settings_path=str(Path(t) / "s.json"),
                            env={"CLAUDECODE": "1"})
         assert rc == 2 and "refusing" in out.getvalue()
-        # plain env: writes, idempotent, valid JSON
+        # plain env: writes all events, idempotent, valid JSON
         sp = Path(t) / "s.json"
         sp.write_text('{"model": "opus"}')
         out = io.StringIO()
         assert setup_cmd.run(True, out, settings_path=str(sp), env={},
                              snap_dir=str(Path(t) / "snaps")) == 0
         cfg1 = json.loads(sp.read_text())
-        assert "PreToolUse" in cfg1["hooks"] and cfg1["model"] == "opus"
+        for ev in setup_cmd._EVENTS:
+            assert ev in cfg1["hooks"], ev
+        assert cfg1["model"] == "opus"
         assert setup_cmd.run(True, io.StringIO(), settings_path=str(sp), env={},
                              snap_dir=str(Path(t) / "snaps")) == 0
         assert json.loads(sp.read_text()) == cfg1, "second run must be a no-op"
+        # Old 3-event install gains new events on upgrade; second upgrade is a no-op.
+        old = {ev: cfg1["hooks"][ev] for ev in ("PreToolUse", "PostToolUse", "Stop")}
+        sp.write_text(json.dumps({"model": "opus", "hooks": old}))
+        assert setup_cmd.run(True, io.StringIO(), settings_path=str(sp), env={},
+                             snap_dir=str(Path(t) / "snaps")) == 0
+        cfg2 = json.loads(sp.read_text())
+        for ev in setup_cmd._EVENTS:
+            assert ev in cfg2["hooks"], ev
+        assert setup_cmd.run(True, io.StringIO(), settings_path=str(sp), env={},
+                             snap_dir=str(Path(t) / "snaps")) == 0
+        assert json.loads(sp.read_text()) == cfg2, "second upgrade run must be a no-op"
 
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "codex-rollout.jsonl"

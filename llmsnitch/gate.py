@@ -4,14 +4,16 @@ Exit codes (NOT inverted like some upstreams):
   0 = pass, 1 = breach, 2 = operational error (nothing to check / bad config).
 
 Health is a transparent heuristic, not a black box:
-  health = max(0, 100 - 3*errors - fail_rate)
+  health = max(0, round(100 - 3 * fail_rate))
 where fail_rate = errors / tool_calls * 100. A session with no tool calls
 scores 100 (nothing failed).
 """
 
 import configparser
+import json
 import os
 from datetime import datetime
+from pathlib import Path
 
 from . import store
 
@@ -57,7 +59,46 @@ def load_cfg():
 
 def health(tool_calls, errors):
     rate = errors * 100.0 / tool_calls if tool_calls else 0.0
-    return max(0, round(100 - 3 * errors - rate))
+    return max(0, round(100 - 3 * rate))
+
+
+def hook_coverage(settings_path=None):
+    """Events from setup_cmd._EVENTS that have no 'llmsnitch hook' command wired.
+
+    Returns [] when the file is missing/unreadable/invalid JSON, or when no
+    llmsnitch hook is wired at all (installed elsewhere — stay silent).
+    """
+    from . import setup_cmd
+    sp = Path(settings_path or "~/.claude/settings.json").expanduser()
+    try:
+        data = json.loads(sp.read_text())
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    hooks = data.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return []
+
+    def _cmds(entries):
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for h in entry.get("hooks", []):
+                if isinstance(h, dict):
+                    yield h.get("command", "")
+
+    # If no llmsnitch hook is wired anywhere, stay silent (not installed here).
+    any_wired = any("llmsnitch hook" in cmd
+                    for entries in hooks.values()
+                    for cmd in _cmds(entries))
+    if not any_wired:
+        return []
+
+    return [ev for ev in setup_cmd._EVENTS
+            if not any("llmsnitch hook" in cmd for cmd in _cmds(hooks.get(ev, [])))]
 
 
 def _in_range(summaries, rng):
@@ -94,7 +135,7 @@ def evaluate(cfg, summaries):
     return ("breach" if findings else "pass"), findings
 
 
-def cmd_check(cfg, out):
+def cmd_check(cfg, out, settings_path=None):
     ids = [sid for sid, _ in store.list_sessions()]
     if not ids:
         out.write("[ERROR] no recorded sessions — run `llmsnitch setup` first\n")
@@ -104,6 +145,12 @@ def cmd_check(cfg, out):
     if not summaries:
         out.write(f"[ERROR] no sessions in range={cfg['range']}\n")
         return EXIT_OPERATIONAL
+
+    missing = hook_coverage(settings_path)
+    if missing:
+        out.write(f"hooks: llmsnitch not wired for {', '.join(missing)} — "
+                  f"tool failures and denials go unrecorded; "
+                  f"re-run `llmsnitch setup --write` from a plain terminal\n")
 
     verdict, findings = evaluate(cfg, summaries)
     # Honest disablement (contract C4): a health verdict computed over a

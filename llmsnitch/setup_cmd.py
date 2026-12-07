@@ -13,14 +13,19 @@ from pathlib import Path
 
 from llmsnitch import store
 
-_EVENTS = ("PreToolUse", "PostToolUse", "Stop")
+_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure",
+           "PermissionDenied", "Stop", "SubagentStop")
+
+# These events fire per-tool-call and require a wildcard matcher.
+_MATCHER_EVENTS = frozenset(("PreToolUse", "PostToolUse",
+                              "PostToolUseFailure", "PermissionDenied"))
 
 
 def hooks_block(bin_path="llmsnitch"):
     return {
         ev: [{"matcher": "*",
               "hooks": [{"type": "command", "command": f"{bin_path} hook {ev}"}]}]
-        if ev != "Stop" else
+        if ev in _MATCHER_EVENTS else
         [{"hooks": [{"type": "command", "command": f"{bin_path} hook {ev}"}]}]
         for ev in _EVENTS
     }

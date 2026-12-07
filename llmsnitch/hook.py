@@ -118,6 +118,20 @@ def handle(event_name, stdin=None):
         if tool:
             ev["tool"] = str(tool)[:100]
 
+        # Subagent attribution: present only when the payload carries agent_id.
+        # Main-thread rows carry no agent_id key (contract §2).
+        agent_id = payload.get("agent_id")
+        if agent_id:
+            ev["agent_id"] = _clean(str(agent_id))[:100]
+            agent_type = payload.get("agent_type")
+            if agent_type:
+                ev["agent_type"] = _clean(str(agent_type))[:100]
+
+        # Tool call ID: correlates Pre/Post/Failure/Denied rows.
+        tuid = payload.get("tool_use_id")
+        if tuid:
+            ev["tool_use_id"] = _clean(str(tuid))[:100]
+
         if event_name == "PreToolUse":
             ev["input"] = _clean(payload.get("tool_input"))
         elif event_name == "PostToolUse":
@@ -126,6 +140,29 @@ def handle(event_name, stdin=None):
             ev["error"] = err
             if err:  # keep an excerpt only on failure — successes stay lean
                 ev["error_excerpt"] = _clean(json.dumps(resp)[:656])[:400] if resp else ""
+        elif event_name == "PostToolUseFailure":
+            interrupted = bool(payload.get("is_interrupt"))
+            ev["error"] = not interrupted
+            if interrupted:
+                ev["interrupted"] = True
+            err_str = str(payload.get("error") or "")
+            # Redact first (256-char margin past the 400 cap covers every _SECRET shape),
+            # then cut — a secret straddling position 400 is matched before truncation.
+            ev["error_excerpt"] = _clean(err_str[:656])[:400]
+        elif event_name == "PermissionDenied":
+            ev["reason"] = _clean(str(payload.get("reason") or ""))[:400]
+        elif event_name == "SubagentStop":
+            # agent_id/agent_type already added above (top-level payload fields).
+            tp = payload.get("agent_transcript_path")
+            if tp:
+                totals = transcript.usage_from_transcript(tp)
+                if totals:
+                    cost, tokens, _ = transcript.estimate_cost(totals)
+                    ev["cost_usd"] = cost
+                    ev["tokens"] = tokens
+                    ev["models"] = sorted(totals)
+            # Do NOT write meta.json here — concurrent subagents would race a
+            # read-modify-write. Each subagent appends its own row instead.
         elif event_name == "Stop":
             _finalize(sid, payload)
 
