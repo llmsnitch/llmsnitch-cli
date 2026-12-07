@@ -91,17 +91,18 @@ def test_bump_pairs_against_live_versions_too():
             os.chdir(t / "empty")
             cache = t / ".claude" / "plugins" / "cache" / "mkt" / "plug"
 
-            def ver(v):
+            def ver(v, body="same\n"):
                 s = cache / v / "skills" / "s"
                 s.mkdir(parents=True)
-                (s / "SKILL.md").write_text("---\nname: s\n---\nsame\n")
+                (s / "SKILL.md").write_text("---\nname: s\n---\n" + body)
 
             def install(*vers):
                 (t / ".claude" / "plugins" /
                  "installed_plugins.json").write_text(json.dumps(
                      {"plugins": {"plug@mkt": [
                          {"installPath": str(cache / v)} for v in vers]}}))
-            ver("1.0.0")
+            # 1.0.0 differs: pre-fix superseded-only pairing must mismatch
+            ver("1.0.0", "old\n")
             ver("2.0.0")
             install("1.0.0", "2.0.0")
             assert _drift_rows() == []
