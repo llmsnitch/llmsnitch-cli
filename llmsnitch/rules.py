@@ -53,7 +53,7 @@ DEFAULT_RULES = [
         "id": "curl-pipe-shell",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*(?:curl|wget)\b[^|\n]{0,400}\|[^\n]{0,100}(?:ba|z|da)?sh\b",
+        "pattern": r"(?:^|[;&|()\n])\s*(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
         "why": "executes remotely fetched code without inspection",
     },
     {

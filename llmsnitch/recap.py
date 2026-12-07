@@ -26,6 +26,7 @@ _WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 _TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/folders/")
 
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_REDIR_RE = re.compile(r"\d*[<>]")
 
 
 def _strip_ctrl(s):
@@ -41,7 +42,7 @@ def _is_tmp(path):
 
 def _push_spec(tail):
     """'remote refspec' from text after 'git push', flags (starting with -) dropped."""
-    tokens = [t for t in tail.split() if not t.startswith("-")]
+    tokens = [t for t in tail.split() if not t.startswith("-") and not _REDIR_RE.match(t)]
     return " ".join(tokens)
 
 

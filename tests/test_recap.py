@@ -680,5 +680,20 @@ def test_outside_writes_capped_at_5():
     with_tmp(body, store=True)
 
 
+
+def test_push_spec_drops_redirections():
+    def body(t, delivered, errors):
+        sid = "redir-0001-aaaa"
+        d = t / "store" / "sessions" / sid
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text(json.dumps({"started_at": 100.0, "cwd": "/w"}))
+        rows = [{"ts": 101.0, "event": "PreToolUse", "tool": "Bash", "tool_use_id": "p",
+                 "input": {"command": "git push -u origin HEAD 2>&1 | tail -1"}},
+                {"ts": 102.0, "event": "PostToolUse", "tool": "Bash", "tool_use_id": "p", "error": False}]
+        (d / "events.ndjson").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        r = recap.collect(0, now=200.0, config_path=str(t / "none"))[0]
+        assert r["pushes"] == ["origin HEAD"], r["pushes"]
+    with_tmp(body, store=True)
+
 if __name__ == "__main__":
     sys.exit(run(globals()))
