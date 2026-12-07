@@ -265,3 +265,120 @@ def cmd_rules(argv, out, config_path=None):
     parts = [f"{v} {k}" for k, v in sev_counts.items() if v]
     out.write(f"{n_breach_sessions} session(s) with breaches: {', '.join(parts)}\n")
     return 1 if actionable else 0
+
+
+# ── notify routing ────────────────────────────────────────────────────────────
+
+STATE_FILE = "rules-state.json"
+
+
+def _state_path():
+    return store.base_dir() / STATE_FILE
+
+
+def _load_state():
+    """routed {key: ts_notified}."""
+    try:
+        raw = json.loads(_state_path().read_text())
+    except Exception:   # noqa: BLE001 — missing, corrupt: start empty
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    r = raw.get("routed")
+    return {k: v for k, v in r.items() if isinstance(k, str)} if isinstance(r, dict) else {}
+
+
+def _save_state(routed):
+    p = _state_path()
+    store._mkdir_private(p.parent)
+    tmp = p.with_name(p.name + ".tmp")
+    fd = store._open_private(tmp, os.O_WRONLY | os.O_TRUNC)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps({"routed": routed}, indent=1, sort_keys=True))
+    store._chmod_private(tmp)
+    os.replace(str(tmp), str(p))
+    store._chmod_private(p)
+
+
+def _breach_key(rule_id, sid, ts):
+    return f"rule_breach|{rule_id}|{sid[:8]}|{int(ts)}"
+
+
+def route(breaches, sid):
+    """Route actionable breaches for one session to notify. Never raises."""
+    try:
+        from fs_coil import notify as fs_notify
+    except Exception:   # noqa: BLE001
+        return False
+    try:
+        routed = _load_state()
+        before = json.dumps(routed, sort_keys=True)
+        sid8 = sid[:8]
+        for b in breaches or []:
+            if b.get("severity") not in ("medium", "high"):
+                continue
+            if b.get("outcome") not in ("ran", "unknown"):
+                continue
+            key = _breach_key(b["rule"], sid, b["ts"])
+            if key in routed:
+                continue
+            ts_str = datetime.fromtimestamp(b["ts"]).strftime("%Y-%m-%d %H:%M")
+            cwd = b.get("cwd", "")
+            subject = (f"[{b['severity'].upper()}] {b['rule']} {b['outcome']}"
+                       f" {sid8} {ts_str} {cwd}")
+            fs_notify.notify("hook-rules", "rule_breach", subject,
+                             actor_bucket=f"claude-code:{sid8}",
+                             record_only=False)
+            routed[key] = time.time()
+        if json.dumps(routed, sort_keys=True) != before:
+            _save_state(routed)
+        return True
+    except Exception:   # noqa: BLE001
+        return False
+
+
+def patrol(out):
+    """7d window, render + route. Returns 0/1/2. Never raises."""
+    try:
+        loaded = load_rules()
+        sessions = store.list_sessions()
+        now = time.time()
+        cutoff = now - _DEFAULT_WINDOW
+        n_breach_sessions = 0
+        sev_counts = {}
+        actionable = False
+        for sid, _mtime in sessions:
+            meta = store.read_meta(sid)
+            evs = list(store.iter_events(sid))
+            windowed = [b for b in check_events(loaded, evs) if b["ts"] >= cutoff]
+            if not windowed:
+                continue
+            n_breach_sessions += 1
+            harness = meta.get("harness", "claude-code")
+            started = meta.get("started_at")
+            start_str = (datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M")
+                         if started else "?")
+            cwd = meta.get("cwd", "")
+            out.write(f"== {sid} ({harness}, {start_str}, {cwd}) ==\n")
+            for b in windowed:
+                ts_str = datetime.fromtimestamp(b["ts"]).strftime("%Y-%m-%d %H:%M")
+                out.write(
+                    f"[{b['severity'].upper()}] {b['rule']} {b['outcome']}"
+                    f" {ts_str} {b['excerpt']}\n"
+                )
+                sev_counts[b["severity"]] = sev_counts.get(b["severity"], 0) + 1
+                if b["severity"] in ("medium", "high") and b["outcome"] in ("ran", "unknown"):
+                    actionable = True
+            route([dict(b, cwd=cwd) for b in windowed], sid)
+        if n_breach_sessions == 0:
+            out.write("[OK] no rule breaches in window\n")
+            return 0
+        parts = [f"{v} {k}" for k, v in sev_counts.items() if v]
+        out.write(f"{n_breach_sessions} session(s) with breaches: {', '.join(parts)}\n")
+        return 1 if actionable else 0
+    except Exception as e:   # noqa: BLE001
+        try:
+            out.write(f"[ERROR] rules: patrol failed ({type(e).__name__})\n")
+        except Exception:   # noqa: BLE001
+            pass
+        return 2

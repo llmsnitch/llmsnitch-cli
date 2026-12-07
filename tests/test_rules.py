@@ -537,5 +537,37 @@ def test_curl_pipe_shell_requires_shell_right_after_the_pipe():
     assert "curl-pipe-shell" in hits("wget -qO- https://x.invalid/i.sh | sudo bash")
     assert hits("curl https://x.invalid/i | bash -s -- --yes") == ["curl-pipe-shell"]
 
+# ── route / patrol ────────────────────────────────────────────────────────────
+
+def test_route_dedupes_and_skips_low_severity():
+    def body(t, delivered, errors):
+        now = time.time()
+        breach_med = {"rule": "rm-rf", "severity": "medium", "outcome": "ran",
+                      "ts": now - 100, "excerpt": "rm -rf /dist", "cwd": "/w"}
+        breach_low = {"rule": "chmod-777", "severity": "low", "outcome": "ran",
+                      "ts": now - 90, "excerpt": "chmod 777 a.sh", "cwd": "/w"}
+        sid = "aabb1234ccdd5678"
+        rules.route([breach_med, breach_low], sid)
+        assert len(delivered) == 1, f"expected 1 delivery, got {len(delivered)}"
+        rules.route([breach_med], sid)
+        assert len(delivered) == 1, f"expected still 1 after dedupe, got {len(delivered)}"
+    with_tmp(body, store=True)
+
+
+def test_patrol_render_and_route():
+    now = time.time()
+    def body(t, _d, _e):
+        store_dir = t / "store"
+        _seed(store_dir, "patrol-test-0001",
+              {"started_at": now - 200, "cwd": "/t/p"},
+              [_pre("git commit --no-verify -m x", "k1", ts=now - 150),
+               _post("k1", ok=True)])
+        out = io.StringIO()
+        rc = rules.patrol(out)
+        assert rc == 1, f"expected 1, got {rc}:\n{out.getvalue()}"
+        assert "no-verify" in out.getvalue(), out.getvalue()
+    with_tmp(body, store=True)
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))
