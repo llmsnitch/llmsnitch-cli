@@ -120,7 +120,9 @@ _Avoid_: transcript sweep, log scraping
 What llmsnitch has stored about what agents did on this host: each session's
 hook-recorded events plus whatever was ledger-ingested for it. The thing the
 operator reads afterward and a reviewer cites. Scan results, the **Bulletin**
-cache and the notify ledger (**Cold trail**) are not the Record.
+cache and the notify ledger (**Cold trail**) are not the Record. A
+sensitive-file trip lives in the notify ledger; it is tied to a session
+only by time and path.
 _Avoid_: log, trace, audit trail, history
 
 **Signal set**:
