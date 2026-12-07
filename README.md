@@ -110,10 +110,11 @@ the command changes. Anything recorded before builds were stamped reads
 "build not recorded" in `show`.
 
 A verdict that could not see everything says so on a `partial — ...` line:
-which kind of capture (failures, permission denials, call ids) only starts on
-a given date, or was never captured. A start-date line appears only when the
-verdict's window holds hook-recorded rows from an earlier day than that
-start; a never-captured line only when the window holds any hook-recorded
+which kind of record (failures, permission denials, call ids) is missing, as
+`partial — no failures recorded before 2026-10-23` or, when the Record holds
+none at all, `partial — no call ids recorded`. The dated line appears only
+when the verdict's window holds hook-recorded rows from an earlier day than
+that date; the undated line only when the window holds any hook-recorded
 row. A counter that is zero in every
 session of a harness prints "not observed" instead of 0. A partial verdict
 keeps its exit code; the line is there so you do not read a pass as more than

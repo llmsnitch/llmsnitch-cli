@@ -277,7 +277,7 @@ def test_check_failures_partial_when_window_starts_before_first_failure():
         _seed("s2", _calls(2, 5 * _DAY) + [_failure(5 * _DAY + 10)])
         rc, text = _check({"range": "all", "max_tool_fail_rate": 100.0, "health_floor": 0})
         assert rc == 0
-        want = f"partial — failures not captured before {_date(5 * _DAY + 10)}\n"
+        want = f"partial — no failures recorded before {_date(5 * _DAY + 10)}\n"
         assert want in text, text
     _with_tmp_store(body)
 
@@ -297,7 +297,7 @@ def test_check_failures_never_captured():
         _seed("s1", _calls(2))
         rc, text = _check()
         assert rc == 0
-        assert "partial — failures never captured\n" in text, text
+        assert "partial — no failures recorded\n" in text, text
     _with_tmp_store(body)
 
 
@@ -373,7 +373,7 @@ def test_rules_never_captured_kinds():
         _seed("s1", [_pre(-5, tid=None)], base=time.time())
         _rc, text = _rules()
         for label in ("call ids", "failures", "permission denials"):
-            assert f"partial — {label} never captured\n" in text, text
+            assert f"partial — no {label} recorded\n" in text, text
     _with_tmp_store(body)
 
 
@@ -556,6 +556,17 @@ def test_build_id_is_unknown_when_a_package_file_is_unreadable():
         assert llmsnitch.build_id([brk]) == "unknown"
 
 
+def test_build_id_is_unknown_when_a_package_root_is_missing():
+    import llmsnitch
+    with tempfile.TemporaryDirectory() as td:
+        one = _pkg(Path(td) / "one", "pkg", {"a.py": b"x = 1\n"})
+        two = _pkg(Path(td) / "two", "pkg2", {"b.py": b"y = 2\n"})
+        gone = Path(td) / "gone" / "fs_coil"
+        assert llmsnitch.build_id([one, gone]) == "unknown"
+        assert llmsnitch.build_id([gone]) == "unknown"
+        assert re.fullmatch(r"[0-9a-f]{12}", llmsnitch.build_id([one, two]))
+
+
 def test_version_without_a_build_prints_unknown_and_exits_zero():
     from llmsnitch import cli
     buf = io.StringIO()
@@ -731,7 +742,7 @@ def test_rules_capture_start_line_needs_a_row_on_an_earlier_day():
         _rc, text = _rules()
         day = _day(_noon(3))
         for label in ("call ids", "failures", "permission denials"):
-            assert f"partial — {label} not captured before {day}\n" in text, text
+            assert f"partial — no {label} recorded before {day}\n" in text, text
     _with_tmp_store(body)
 
 

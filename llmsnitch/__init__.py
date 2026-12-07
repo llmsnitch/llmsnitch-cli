@@ -17,8 +17,8 @@ def build_id(roots=None):
     """First 12 hex of a SHA-256 over every source file of the shipped packages
     (path and bytes, sorted by path; bytecode caches excluded). `roots` defaults
     to the installed `llmsnitch` and `fs_coil`; computed once per process.
-    Never raises: a package that cannot be read in full (dangling symlink,
-    unreadable file) has no build, so the answer is `UNKNOWN_BUILD`."""
+    Never raises: a package that cannot be read in full (missing directory,
+    dangling symlink, unreadable file) has no build, so the answer is `UNKNOWN_BUILD`."""
     import hashlib
     import os
     from pathlib import Path
@@ -31,6 +31,8 @@ def build_id(roots=None):
             h = hashlib.sha256()
             for root in roots:
                 root = Path(root)
+                if not root.is_dir():
+                    raise FileNotFoundError(root)
                 files = []
                 for dirpath, dirnames, filenames in os.walk(root):
                     dirnames[:] = [d for d in dirnames if d != "__pycache__"]

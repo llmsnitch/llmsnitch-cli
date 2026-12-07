@@ -118,14 +118,19 @@ def read_meta(session_id):
         return {}
 
 
+def session_builds(meta):
+    """The string entries of meta["builds"] if it is a list, else nothing."""
+    builds = meta.get("builds")
+    return [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
+
+
 def add_build(meta, build):
     """Append `build` to meta["builds"] (first-seen order) unless it is already
     the last entry. A malformed existing field is replaced; an unknown build
     leaves the field as it was."""
     if build == UNKNOWN_BUILD:
         return
-    builds = meta.get("builds")
-    builds = [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
+    builds = session_builds(meta)
     if not builds or builds[-1] != build:
         builds.append(build)
     meta["builds"] = builds
@@ -288,8 +293,8 @@ def _local_day(ts):
 def partial_lines(starts, kinds, first_row):
     """`partial — ...` lines for the capture kinds the window's own hook-recorded
     rows could have lacked. `first_row` is the earliest such row in the window
-    (None: the window holds none, so no line). A kind never captured always
-    gets a line; one first captured later gets a line only when a window row
+    (None: the window holds none, so no line). A kind with no start date always
+    gets a line; one first recorded later gets a line only when a window row
     lies on an earlier local day than the kind's start day."""
     lines = []
     if first_row is None:
@@ -298,9 +303,9 @@ def partial_lines(starts, kinds, first_row):
         label = _CAPTURE[kind][0]
         first = starts.get(kind)
         if first is None:
-            lines.append(f"partial — {label} never captured")
+            lines.append(f"partial — no {label} recorded")
         elif _local_day(first_row) < _local_day(first):
-            lines.append(f"partial — {label} not captured before {_local_day(first)}")
+            lines.append(f"partial — no {label} recorded before {_local_day(first)}")
     return lines
 
 

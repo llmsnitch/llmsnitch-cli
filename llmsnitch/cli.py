@@ -134,8 +134,7 @@ def cmd_show(token, out):
     if s["harness"] == "claude-code":
         from . import witness
         out.write(witness.session_line(sid) + "\n")
-    builds = store.read_meta(sid).get("builds")
-    builds = [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
+    builds = store.session_builds(store.read_meta(sid))
     out.write("build     " + (", ".join(builds) or "not recorded") + "\n")
     if s.get("signals_partial"):   # honest degradation (contract C4)
         out.write(f"health    partial — {s['signals_partial']}\n")
