@@ -29,7 +29,7 @@ _MAX_DECOMP = 200_000_000
 # Rolling release published by the provider (developed independently at
 # ~/Repos/llmsnitch-bulletin, docs/bulletin-spec.md is the shared contract);
 # LLMSNITCH_BULLETIN_URL overrides — file:// URLs work, that is the test seam.
-BULLETIN_URL = ("https://github.com/llmsnitch/bulletin/releases/download/"
+BULLETIN_URL = ("https://github.com/llmsnitch/llmsnitch-bulletin/releases/download/"
                 "bulletin/pypi.json.gz")
 # ponytail: a constant, not a config key — the digest already says
 # "bulletin stale" at 14 days; make this configurable when someone asks.
