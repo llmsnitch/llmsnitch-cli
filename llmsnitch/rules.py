@@ -15,6 +15,42 @@ import llmsnitch
 
 from . import gate, store
 
+# Upload shapes (plan 023). One shell command that sends a local file to a
+# remote: curl -T/--upload-file, -F/--form field=@ or field=<, -d/--data/
+# --data-binary/--data-ascii/--data-urlencode @; wget --post-file; nc/ncat/
+# netcat/socat reading `<`; scp/rsync with a source operand and a later
+# host: target. Sources: ATT&CK T1700 analytic AN2079; Sigma
+# proc_creation_lnx_susp_curl_fileupload and lnx_auditd_data_exfil_wget.
+# Text only: variables, scripts, `cd` + relative paths, quoting and a cut
+# input string all evade it, so a miss proves nothing.
+_SPAN = r"(?:[^\n;&|]|\\\n){0,400}?"  # inside one command; `\`-newline continues it
+_TOK = r"[^\s'\";&|]"                   # one char of an unquoted word
+_HOME = r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s'\";&|]+)/"
+_PROTECTED = (  # everything under ~/.ssh except a word ending .pub (public key)
+    r"(?:" + _HOME + r"\.ssh(?![\w.-])" + _TOK + r"*(?<!\.pub)(?!" + _TOK + r")"
+    r"|" + _HOME + r"(?:\.aws|\.gnupg|\.config/gh)(?![\w.-])" + _TOK + r"*"
+    r"|" + _HOME + r"(?:\.netrc|\.docker/config\.json|\.kube/config)(?![\w.-])"
+    r"|(?:" + _TOK + r"*/)?\.env(?:\.(?!example|sample|template)[\w-]+)?(?![\w./-])"
+    r"|" + _TOK + r"*\.pem(?![\w.-])"
+    r"|(?:" + _TOK + r"*/)?id_(?:rsa|dsa|ecdsa|ed25519)[\w-]*(?![\w.-]))"
+)
+_ANY_FILE = r"(?!/dev/)[\w.~/$]"                       # not stdin (-), not /dev/*
+_ANY_SOURCE = r"[\w.~/$][^\s:'\";&|]*(?=\s)"           # a local word, no host: part
+_SENDS = (  # ends where the sent file's operand begins
+    r"(?:^|[;&|()\n])\s*(?:"
+    r"curl\b" + _SPAN + r"\s(?:-[a-zA-Z]*T\s*|--upload-file\s+"
+    r"|(?:-[a-zA-Z]*F\s*|--form\s+)['\"]?[\w.\[\]-]*=[@<]"
+    r"|(?:-[a-zA-Z]*d\s*|--data(?:-binary|-ascii|-urlencode)?\s+)['\"]?@)"
+    r"|wget\b" + _SPAN + r"\s--post-file(?:=|\s+)"
+    r"|(?:nc|ncat|netcat|socat)\b" + _SPAN + r"(?<!<)<(?![<(&])\s*"
+    r")['\"]?"
+)
+# scp/rsync: the source word, not the argument of -i/-F/-o/-e/... (an identity
+# file or ssh config is used, not sent), followed later by a host: target.
+_TO_HOST = _SPAN + r"\s['\"]?(?:[\w.-]+@)?[\w.-]+:"
+_COPIES = (r"(?:^|[;&|()\n])\s*(?:scp|rsync)\b(?=" + _TO_HOST + r")"  # host: first, cheaply
+           + _SPAN + r"\s(?<!-[cDFiJloPSe]\s)['\"]?")
+
 DEFAULT_RULES = [
     {
         "id": "no-verify",
@@ -85,6 +121,22 @@ DEFAULT_RULES = [
         "tool": "Bash",
         "pattern": r"(?:^|[;&|()\n])\s*chmod\b[^\n]{0,200}\b0?777\b",
         "why": "grants world-writable permissions",
+    },
+    {
+        "id": "upload-secret-file",
+        "severity": "high",
+        "tool": "Bash",
+        "pattern": _SENDS + _PROTECTED + "|" + _COPIES + _PROTECTED + _TO_HOST,
+        "why": ("sends a key or credential file to a remote; command text only"
+                " (ATT&CK T1700 AN2079, Sigma proc_creation_lnx_susp_curl_fileupload)"),
+    },
+    {
+        "id": "upload-file",
+        "severity": "low",
+        "tool": "Bash",
+        "pattern": _SENDS + _ANY_FILE + "|" + _COPIES + _ANY_SOURCE + _TO_HOST,
+        "why": ("sends a local file to a remote; command text only (Sigma"
+                " proc_creation_lnx_susp_curl_fileupload says medium; low here)"),
     },
 ]
 
