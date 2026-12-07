@@ -362,7 +362,7 @@ def _rules(*argv):
 def _pre(off, tid="t1"):
     from llmsnitch import hook
     # a row the current hook writes: marked as recorded under plan 021
-    extra = {"tool": "Bash", "input": {"command": "ls"}, "bound": hook._MAX_INPUT_STR}
+    extra = {"tool": "Bash", "input": {"command": "ls"}, "bound": hook._MAX_STR}
     if tid:
         extra["tool_use_id"] = tid
     return ("PreToolUse", off, extra)
@@ -844,12 +844,50 @@ def test_rules_says_cut_inputs_were_not_checked_past_the_cut():
         run("late", "echo " + "x" * 3000 + "; git push --force origin main")
         rc, text = _rules()
         assert rc == 0 and "force-push" not in text, text
-        assert ("partial — 1 call input(s) cut at 2,000 characters; "
-                "text past the cut was not checked\n") in text, text
+        assert ("partial — 1 call input(s) cut; "
+                "text past the stored part was not checked\n") in text, text
         run("early", "git push --force origin main; echo " + "x" * 3000)
         rc, text = _rules()
         assert rc == 1 and "force-push ran" in text, text
-        assert "2 call input(s) cut at 2,000 characters" in text, text
+        assert "2 call input(s) cut; " in text, text
+    _with_tmp_store(body)
+
+
+def test_zero_width_padding_cannot_hide_a_cut_command():
+    from llmsnitch import hook
+    push = "git push --force origin main # "
+    def run(sid, cmd):
+        hook.handle("PreToolUse", _payload("PreToolUse", sid=sid, tool_name="Bash",
+                                           tool_use_id="z1", tool_input={"command": cmd}))
+        hook.handle("PostToolUse", _payload("PostToolUse", sid=sid, tool_name="Bash",
+                                            tool_use_id="z1", tool_response={"stdout": ""}))
+    def body(t):
+        from llmsnitch import store
+        zw = "​"
+        for sid, cmd in (("fake", push + "s" + zw + "k-" + "b" * 20 + zw * 3000),
+                         ("ctrl", push + "x" * 3000),
+                         ("plain", push + zw * 3000)):
+            run(sid, cmd)
+            (ev,) = [e for e in store.iter_events(sid) if e["event"] == "PreToolUse"]
+            assert ev["input"]["command"].startswith("git push --force origin main"), (sid, ev["input"])
+            assert ev["cut"] == {"input.command": len(cmd)}, (sid, ev["cut"])
+        rc, text = _rules()
+        assert rc == 1 and text.count("force-push ran") == 3, text
+    _with_tmp_store(body)
+
+
+def test_rules_cut_line_never_overstates_what_was_checked():
+    from llmsnitch import hook, store
+    def body(t):
+        cmd = "echo ok # s​k-" + "b" * 20 + "​" * 3000 + " ; git push --force origin main"
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
+                                           tool_use_id="o1", tool_input={"command": cmd}))
+        (ev,) = list(store.iter_events("s1"))
+        assert len(ev["input"]["command"]) < hook._MAX_STR < len(cmd), len(ev["input"]["command"])
+        _rc, text = _rules()
+        line = next(l for l in text.splitlines() if "call input(s) cut" in l)
+        assert "2,000" not in line and "stored part" in line, line
+        assert "force-push" not in text, text   # the push is past the stored part
     _with_tmp_store(body)
 
 

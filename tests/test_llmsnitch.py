@@ -772,7 +772,7 @@ def test_clean_redacts_dict_keys_and_boundary():
 
 
 def test_clean_input_returns_cleaned_and_cuts():
-    from llmsnitch.hook import _MAX_INPUT_STR as B, _clean, clean_input
+    from llmsnitch.hook import _MAX_STR as B, _clean, clean_input
     assert clean_input({"command": "ls"}) == ({"command": "ls"}, {})
     s = "x" * (B - 5) + "sk-" + "a" * 52
     out, cuts = clean_input(s)
@@ -794,7 +794,7 @@ def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
     """Invisibles shrink the folded view below the cap, so the end of the
     window lands inside the kept text. A token cut by that end must not be
     stored as a fragment."""
-    from llmsnitch.hook import _MARGIN, _MAX_INPUT_STR as B, clean_input
+    from llmsnitch.hook import _MARGIN, _MAX_STR as B, clean_input
     edge = B + _MARGIN
     head = "s\u200bk-" + "b" * 20 + " " + "x" * 600    # secret visible only folded
     mid = "\u200b" * (edge - 19 - len(head))

@@ -33,39 +33,59 @@ _SECRET = re.compile(
     r")"
 )
 
-_MAX_STR = 2000   # per-string cap: traces are for auditing, not archiving blobs
-# Plan 021 (zero trust): the bound on a call's tool-input strings. Data
-# minimisation: the Record keeps the start of a string, never a whole file.
-# Rows carry it as "bound"; a row without one predates cut marks.
-_MAX_INPUT_STR = 2000
+# Per-string cap (plan 021, zero trust): the Record keeps the start of a
+# string, never a whole file. PreToolUse rows carry it as "bound"; a row
+# without one predates cut marks.
+_MAX_STR = 2000
 # Redaction window past a cap: wide enough for every pattern's match.
 _MARGIN = 512
-# Where a window ends inside kept text, a credential can be cut short of what
-# a pattern needs (a token's minimum length, a URL's closing "@") and stay
-# unmatched. Text this close to the window's end is dropped; it must stay
-# under _MARGIN or ordinary strings would lose kept text.
+# A window that ends mid-text can split a credential so no pattern matches the
+# part inside it (a token's minimum length, a URL's closing "@"). The window
+# is cut back to its last whitespace, but never by more than this many raw
+# characters; it must stay under _MARGIN or the kept text would shrink.
 _TAIL = 448
 
 # Credential shapes beyond _SECRET, redacted in the same places. Kept apart
 # from _SECRET because scan.py embeds _SECRET to judge config files at rest,
 # where a "password=" line is not a finding. Every pattern is linear: no
 # nested quantifier, each character is consumed once per match.
-_URL_CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,15}://)[^\s/:@]+:[^\s/@]+(?=@)")
+# userinfo of a URL, up to the LAST "@" of the authority (a password may hold
+# "@"); the user may be empty (redis://:pw@host).
+_URL_CRED = re.compile(r"(?<=://)[^\s/:@]*:[^\s/]+(?=@)")
+_CRED_NAMES = r"password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token"
+# Quotes may be backslash-escaped: a JSON body inside a JSON string.
 _ASSIGN = re.compile(
-    r"((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token)"
-    r"""["']?[ \t]{0,3}[:=][ \t]{0,3})"""
-    r"""("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;&)]{4,})""",
+    r"((?:" + _CRED_NAMES + r")"
+    r"""(?:\\?["'])?[ \t]{0,8}[:=]>?[ \t]{0,8})"""
+    r"""(\\?"[^"\n]{4,}?\\?"|\\?'[^'\n]{4,}?\\?'|[^\s"',;&)]{4,})""",
     re.IGNORECASE)
+# A command-line flag whose value follows after a space: --password hunter2.
+_FLAG = re.compile(
+    r"(--[A-Za-z0-9_-]{0,30}?(?:" + _CRED_NAMES + r")[ \t]+)"
+    r"""("[^"\n]+"|'[^'\n]+'|[^\s"'-]\S*)""",
+    re.IGNORECASE)
+# A dict key that names a credential: its string value is redacted whole.
+_CRED_KEY = re.compile(r"(?:" + _CRED_NAMES + r")\Z", re.IGNORECASE)
 # US SSN: not area 000, 666 or 9xx; not group 00; not serial 0000.
 _SSN = re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])")
+# Substrings a text must hold for _ASSIGN / _FLAG to match: a C-speed
+# prefilter, because these patterns cost ~0.1 ms per 2.5 KB when run blind.
+_CRED_HINTS = ("pass", "pwd", "secret", "token", "key")
 
 
 def _scrub(s):
     """_SECRET plus the shapes above: every kept character passes through it."""
     s = _SECRET.sub("<redacted>", s)
-    s = _URL_CRED.sub(r"\1<redacted>", s)
-    s = _ASSIGN.sub(r"\1<redacted>", s)
-    return _SSN.sub("<redacted>", s)
+    if "://" in s and "@" in s:
+        s = _URL_CRED.sub("<redacted>", s)
+    low = s.lower()
+    if any(h in low for h in _CRED_HINTS):
+        s = _ASSIGN.sub(r"\1<redacted>", s)
+        if "--" in s:
+            s = _FLAG.sub(r"\1<redacted>", s)
+    if "-" in s:
+        s = _SSN.sub("<redacted>", s)
+    return s
 
 
 # UTR #36 / UAX #9 invisible + bidi + variation-selector + Tag codepoints.
@@ -110,6 +130,13 @@ def _redact(obj, cap):
     # the cut is matched before the truncation strands an unmatchable
     # fragment.
     s = obj[:cap + _MARGIN]
+    truncated = len(obj) > len(s)
+    if truncated:
+        # Cut the window back to a token boundary, in raw positions: a
+        # credential split by the window's end is a fragment no pattern
+        # matches. Measured on the raw text, so invisible padding cannot make
+        # this eat the start of the string.
+        s = s[:max(max(s.rfind(c) for c in " \t\n\r\f\v"), len(s) - _TAIL)]
     red = None
     canon = _canonical(s)
     if canon != s:
@@ -122,13 +149,7 @@ def _redact(obj, cap):
             red = red_c
     if red is None:
         red = _scrub(s)
-    truncated = len(obj) > len(s)
-    lost = truncated or len(red) > cap
-    if truncated:
-        # Folding and redaction can leave the window's end inside the kept
-        # text; a credential cut off there is a fragment no pattern matches.
-        red = red[:max(0, len(red) - _TAIL)]
-    return red[:cap], lost
+    return red[:cap], truncated or len(red) > cap
 
 
 def _walk(obj, cap, path, cuts, depth=0):
@@ -145,7 +166,10 @@ def _walk(obj, cap, path, cuts, depth=0):
         out = {}
         for k, v in list(obj.items())[:50]:
             key = _walk(str(k), 100, path, None, depth + 1)
-            out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
+            if isinstance(v, str) and len(v) >= 4 and _CRED_KEY.search(key):
+                out[key] = "<redacted>"   # the key names a credential
+            else:
+                out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
         return out
     if isinstance(obj, list):
         return [_walk(v, cap, path + (str(i),), cuts, depth + 1)
@@ -160,11 +184,11 @@ def _clean(obj, depth=0):
 def clean_input(obj):
     """(cleaned, cuts) for a call's tool input (plan 021, interface I1).
 
-    cleaned is _clean(obj) with every string held to _MAX_INPUT_STR. cuts maps
-    the dotted path of each string that lost text (stored dict key or list
-    index per segment, "" for a top-level string) to its original length."""
+    cleaned is _clean(obj). cuts maps the dotted path of each string that
+    lost text (stored dict key or list index per segment, "" for a top-level
+    string) to its original length."""
     cuts = {}
-    return _walk(obj, _MAX_INPUT_STR, (), cuts), cuts
+    return _walk(obj, _MAX_STR, (), cuts), cuts
 
 
 def _excerpt(s, cap=400):
@@ -209,7 +233,7 @@ def handle(event_name, stdin=None):
 
         if event_name == "PreToolUse":
             ev["input"], cuts = clean_input(payload.get("tool_input"))
-            ev["bound"] = _MAX_INPUT_STR
+            ev["bound"] = _MAX_STR
             if cuts:
                 ev["cut"] = {("input." + p if p else "input"): n
                              for p, n in cuts.items()}

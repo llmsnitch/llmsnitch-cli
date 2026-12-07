@@ -13,7 +13,7 @@ from datetime import datetime
 
 import llmsnitch
 
-from . import gate, hook, store
+from . import gate, store
 
 DEFAULT_RULES = [
     {
@@ -210,8 +210,8 @@ def _write_bounds(out, n_sessions, n_calls, first_row, n_cut):
                                      "whole strings"), first_row):
         out.write(line + "\n")
     if n_cut:
-        out.write(f"partial — {n_cut} call input(s) cut at {hook._MAX_INPUT_STR:,} "
-                  "characters; text past the cut was not checked\n")
+        out.write(f"partial — {n_cut} call input(s) cut; "
+                  "text past the stored part was not checked\n")
 
 
 def cmd_rules(argv, out, config_path=None):

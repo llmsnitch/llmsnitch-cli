@@ -460,7 +460,7 @@ def test_cmd_check_coverage_does_not_change_exit_code():
 
 # ── Long strings kept whole, cuts marked (plan 021) ───────────────────────────
 
-B = hook._MAX_INPUT_STR
+B = hook._MAX_STR
 
 
 def _one_row(t):
@@ -482,7 +482,7 @@ def test_long_write_cut_at_2000_and_marked():
         raw, ev = _one_row(t)
         assert rc == 0
         assert SECRET not in raw
-        assert hook._MAX_INPUT_STR == 2000
+        assert hook._MAX_STR == 2000 and not hasattr(hook, "_MAX_INPUT_STR")
         assert ev["input"]["content"] == content.replace(SECRET, "<redacted>")[:2000]
         assert ev["cut"] == {"input.content": 50_000}
         assert ev["bound"] == 2000
@@ -683,6 +683,71 @@ def test_redacts_url_credentials_assignments_and_ssn():
                 "token=" + "a" * 1990, "-" * 1990, "api_" * 500, "\n" * 1990):
         hook._clean(bad)
     assert time.perf_counter() - t0 < 0.1, "a credential pattern is not linear"
+
+
+def test_redacts_credential_values_in_json_and_dict_pairs():
+    def body(t):
+        resp = {"is_error": True, "content": '{"password": "hunter22pw", "api_key": "k3yv4lue99"}'}
+        hook.handle("PostToolUse", _payload("PostToolUse", tool_name="Bash", tool_response=resp))
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Write", tool_input={
+            "password": "hunter22pw", "api_key": "k3yv4lue99", "DB_PASSWORD": "dbpw12345",
+            "nested": [{"client_secret": "cs-value-1"}], "password_hint": "my first pet",
+            "token": 12345678, "path": "/x/password"}))
+        raw = (t / "sessions" / "s1" / "events.ndjson").read_text()
+        for leaked in ("hunter22pw", "k3yv4lue99", "dbpw12345", "cs-value-1"):
+            assert leaked not in raw, leaked
+        post, pre = [json.loads(line) for line in raw.splitlines()]
+        assert '\\"password\\"' in json.dumps(resp) and "<redacted>" in post["error_excerpt"]
+        inp = pre["input"]
+        assert inp["password"] == inp["api_key"] == inp["DB_PASSWORD"] == "<redacted>"
+        assert inp["nested"] == [{"client_secret": "<redacted>"}]
+        assert inp["password_hint"] == "my first pet" and inp["token"] == 12345678
+        assert inp["path"] == "/x/password"
+    _with_tmp_store(body)
+
+
+def test_redacts_url_credential_edge_cases_and_flag_values():
+    for text, want in (
+        ("redis://:Rd5kPq8wZx@cache:6379/0", "redis://<redacted>@cache:6379/0"),
+        ("postgres://u:p@ssW0rdLongTail@db/x", "postgres://<redacted>@db/x"),
+        ("mysql --password hunter22pw -h db", "mysql --password <redacted> -h db"),
+        ("mysql --password=hunter22pw", "mysql --password=<redacted>"),
+        ("cli --token abcd1234 --api-key 'k e y 1' run",
+         "cli --token <redacted> --api-key <redacted> run"),
+        ("tool --db-password p4ssw0rd", "tool --db-password <redacted>"),
+        ("'password' => 'Ph9pArR0w'", "'password' => <redacted>"),
+        ("password    =    Sp4cEsPw", "password    =    <redacted>"),
+    ):
+        assert hook._clean(text) == want, (text, hook._clean(text))
+    for keep in ("https://example.com/a:b@c", "mailto:alice@example.com",
+                 "git@github.com:o/r.git", "docker login --password-stdin",
+                 "run --token --verbose", "cmd --token-file /x/y", "ssh -p 22 host"):
+        assert hook._clean(keep) == keep, (keep, hook._clean(keep))
+
+
+def test_many_string_payload_stays_under_a_second():
+    import base64
+    import contextlib
+    import os
+    import time
+    b64 = base64.b64encode(os.urandom(1800)).decode()
+    shapes = [b64, "http://a:" * 270, "x://" + "q" * 2400, "password" * 300,
+              '{"password": "' * 170, "--password " * 220, "123-45-678" * 240,
+              "https://u:" + "p" * 2400, "token=\\" + "a" * 2400, ("key " * 600)]
+    strings = [shapes[i % len(shapes)] for i in range(2500)]
+    payload = json.dumps({"session_id": "big", "tool_name": "Write",
+                          "tool_input": [strings[i:i + 50] for i in range(0, 2500, 50)]})
+    assert len(payload) > 5_000_000, len(payload)
+    def body(t):
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
+            times.append(time.perf_counter() - t0)
+        assert sorted(times)[1] < 1.0, times
+        assert store.iter_events("big") is not None
+    _with_tmp_store(body)
 
 
 def test_credentials_reach_neither_the_row_nor_the_excerpt():
