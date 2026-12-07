@@ -954,8 +954,8 @@ def _build_label(build):
     return f"build {build}" if build else "build not recorded"
 
 
-def _partial_notes(meta):
-    return (["notify layer unavailable — findings ledgered here only"]
+def _partial_notes(meta, delivered):
+    return ([f"notify layer unavailable — findings {delivered} here only"]
             if meta.get("notify_routed") is False else [])
 
 
@@ -964,7 +964,7 @@ def to_text(meta, findings):
     lines = [f"scan {meta['scan_id']}: {meta['files_scanned']} files, "
              f"{meta['files_skipped']} skipped, "
              f"{_build_label(meta.get('build'))}"]
-    lines += [f"note: {n}" for n in _partial_notes(meta)]
+    lines += [f"note: {n}" for n in _partial_notes(meta, "ledgered")]
     sev = meta["findings_by_severity"]
     if not real:
         lines.append("[OK] no findings")
@@ -1024,7 +1024,7 @@ def to_text(meta, findings):
 
 
 def to_json(meta, findings):
-    meta = dict(meta, partial=_partial_notes(meta))
+    meta = dict(meta, partial=_partial_notes(meta, "ledgered"))
     return json.dumps({"meta": meta, "findings": findings}, indent=2) + "\n"
 
 

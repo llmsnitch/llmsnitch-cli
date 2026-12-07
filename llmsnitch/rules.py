@@ -205,9 +205,9 @@ def check_events(rules, events):
 def _write_bounds(out, n_sessions, n_calls, window_start):
     out.write(f"audited {n_sessions} session(s), {n_calls} tool call(s), "
               f"build {llmsnitch.build_id()}\n")
-    starts, _ = store.record_bounds()
-    for line in store.capture_gaps(starts, ("call ids", "failures", "denials"),
-                                   window_start):
+    starts, _, first_row = store.record_bounds(window_start)
+    for line in store.partial_lines(starts, ("call ids", "failures", "denials"),
+                                    first_row):
         out.write(line + "\n")
 
 
@@ -254,7 +254,7 @@ def cmd_rules(argv, out, config_path=None):
         meta = store.read_meta(sid)
         evs = list(store.iter_events(sid))
         calls = sum(1 for e in evs if e.get("event") == "PreToolUse"
-                    and (e.get("ts") or 0) >= cutoff)
+                    and isinstance(e.get("ts"), (int, float)) and e["ts"] >= cutoff)
         n_calls += calls
         n_sessions += 1 if calls else 0
         windowed = [b for b in check_events(loaded, evs) if b["ts"] >= cutoff]

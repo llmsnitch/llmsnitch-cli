@@ -117,7 +117,7 @@ def test_session_without_stop_shows_build_not_recorded():
     def body(t):
         hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
                                            tool_input={"command": "ls"}))
-        assert "build     build not recorded\n" in _show()
+        assert "build     not recorded\n" in _show()
     _with_tmp_store(body)
 
 
@@ -367,23 +367,6 @@ def test_rules_states_build_and_denominators():
     _with_tmp_store(body)
 
 
-def test_rules_capture_start_lines_follow_the_window():
-    import time
-    from datetime import datetime
-    def body(t):
-        now = time.time()
-        first = now - 3 * _DAY
-        day = datetime.fromtimestamp(first).strftime("%Y-%m-%d")
-        _seed("s1", [_pre(0, "a"), ("PostToolUseFailure", 1, {"tool": "Bash", "tool_use_id": "a", "error": True}),
-                     ("PermissionDenied", 2, {"tool": "Bash", "tool_use_id": "b"})], base=first)
-        _rc, text = _rules()                      # 7d window starts before the 3d-old rows
-        for label in ("call ids", "failures", "permission denials"):
-            assert f"partial — {label} not captured before {day}\n" in text, text
-        _rc, text = _rules("--since", "1d")       # window lies after every start date
-        assert "partial" not in text, text
-    _with_tmp_store(body)
-
-
 def test_rules_never_captured_kinds():
     import time
     def body(t):
@@ -544,6 +527,243 @@ def test_patrol_json_mode_prints_no_closing_line_but_stores_the_object():
             rc, text = _scan(t, "--patrol", "--format", "json")
         assert "patrol:" not in text, text
         assert _last_scan_meta(t)[1]["patrol"]["exit"] == rc == 0
+    _with_tmp_store(body)
+
+
+# --- gate fixes round 1 -------------------------------------------------------
+
+@contextlib.contextmanager
+def _unbuildable():
+    """The process's package holds a dangling symlink, so its build cannot be
+    computed; the real build_id runs against that package."""
+    import llmsnitch
+    real = llmsnitch.build_id
+    with tempfile.TemporaryDirectory() as td:
+        brk = _pkg(td, "brk", {"a.py": b"x = 1\n"})
+        (brk / "dangling.py").symlink_to("/nonexistent/target")
+        llmsnitch.build_id = lambda roots=None: real([brk])
+        try:
+            yield
+        finally:
+            llmsnitch.build_id = real
+
+
+def test_build_id_is_unknown_when_a_package_file_is_unreadable():
+    import llmsnitch
+    with tempfile.TemporaryDirectory() as td:
+        brk = _pkg(td, "brk", {"a.py": b"x = 1\n"})
+        (brk / "dangling.py").symlink_to("/nonexistent/target")
+        assert llmsnitch.build_id([brk]) == "unknown"
+
+
+def test_version_without_a_build_prints_unknown_and_exits_zero():
+    from llmsnitch import cli
+    buf = io.StringIO()
+    with _unbuildable(), contextlib.redirect_stdout(buf):
+        assert cli.main(["--version"]) == 0
+    assert buf.getvalue() == "llmsnitch 0.1.0 (build unknown)\n", buf.getvalue()
+
+
+def test_hook_stop_without_a_build_leaves_builds_as_it_was():
+    def body(t):
+        with _running("aaaaaaaaaaaa"):
+            _stop()
+        with _unbuildable():
+            _stop()
+        m = _meta(t)
+        assert m["builds"] == ["aaaaaaaaaaaa"] and m["ended_at"], m
+    _with_tmp_store(body)
+
+
+def test_ingest_without_a_build_stamps_nothing():
+    from llmsnitch import ingest
+    def body(t, fx):
+        with _unbuildable():
+            ingest.sweep()
+        assert not _meta(t, _CODEX_SID).get("builds")
+        assert "build     not recorded\n" in _show(_CODEX_SID)
+    _with_codex_fixture(body)
+
+
+def test_check_without_a_build_keeps_its_exit_code():
+    def body(t):
+        _seed("s1", _calls(3))
+        with _running("aaaaaaaaaaaa"):
+            want_rc, _ = _check({"range": "all"})
+        with _unbuildable():
+            rc, text = _check({"range": "all"})
+        assert rc == want_rc == 0
+        assert "tool call(s), build unknown\n" in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_without_a_build_keeps_its_exit_code():
+    import time
+    def body(t):
+        _seed("s1", [_pre(-60, "a")], base=time.time())
+        with _running("aaaaaaaaaaaa"):
+            want_rc, _ = _rules()
+        with _unbuildable():
+            rc, text = _rules()
+        assert rc == want_rc
+        assert "tool call(s), build unknown\n" in text, text
+    _with_tmp_store(body)
+
+
+def test_witness_without_a_build_keeps_its_exit_code():
+    from tests import test_witness as tw
+    def clean(t):
+        tw.clean_session(t, tw.T0())
+        with _running("aaaaaaaaaaaa"):
+            want_rc, _ = tw.cmd([])
+        with _unbuildable():
+            rc, out = tw.cmd([])
+        assert rc == want_rc == 0 and out.splitlines()[0].endswith(", build unknown"), out
+    def breach(t):
+        tw.nohook_session(t, tw.T0())
+        with _running("aaaaaaaaaaaa"):
+            want_rc, _ = tw.cmd([])
+        with _unbuildable():
+            rc, out = tw.cmd([])
+        assert rc == want_rc == 1 and out.splitlines()[0].endswith(", build unknown"), out
+    tw.w(clean)
+    tw.w(breach)
+
+
+def test_scan_without_a_build_states_unknown_in_text_json_and_report():
+    from llmsnitch import scan
+    def body(t):
+        with _running("aaaaaaaaaaaa"):
+            want_rc, _ = _scan(t)
+        with _unbuildable():
+            rc, text = _scan(t)
+            jrc, jtext = _scan(t, "--format", "json")
+        assert rc == jrc == want_rc == 0
+        assert "build unknown" in text.splitlines()[0], text
+        assert json.loads(jtext)["meta"]["build"] == "unknown"
+        mp = sorted((t / "scans").glob("*/meta.json"))[-1]
+        assert json.loads(mp.read_text())["build"] == "unknown"
+        buf = io.StringIO()
+        assert scan.cmd_scan(["--report"], buf) == 0
+        assert "build unknown" in buf.getvalue(), buf.getvalue()
+    _with_tmp_store(body)
+
+
+def test_depaudit_without_a_build_states_unknown():
+    from llmsnitch import depaudit
+    def body(t, delivered, errors):
+        _write_bulletin(t, [])
+        with _unbuildable():
+            out = io.StringIO()
+            assert depaudit.cmd_depaudit([], out) == 0
+            assert "build unknown" in out.getvalue().splitlines()[0], out.getvalue()
+            out = io.StringIO()
+            assert depaudit.cmd_depaudit(["--format", "json"], out) == 0
+        assert json.loads(out.getvalue())["meta"]["build"] == "unknown"
+    _with_depaudit_store(body)
+
+
+def test_patrol_closing_line_without_a_build_keeps_its_exit_code():
+    def body(t):
+        with _unbuildable(), _passes():
+            rc, text = _scan(t, "--patrol")
+        assert rc == 0
+        assert text.splitlines()[-1] == (
+            "patrol: build unknown, scan=0 depaudit=0 witness=0 rules=0, exit 0"), text
+        assert _last_scan_meta(t)[1]["patrol"]["exit"] == 0
+    _with_tmp_store(body)
+
+
+def test_rules_ignores_rows_whose_ts_is_not_a_number():
+    import time
+    from llmsnitch import store
+    def body(t):
+        _seed("s1", [_pre(-60, "a")], base=time.time())
+        want_rc, _ = _rules()
+        for bad in ("x", [1]):
+            store.append_event("s1", {"ts": bad, "event": "PreToolUse", "tool": "Bash",
+                                      "input": {"command": "ls"}, "tool_use_id": "b"})
+        rc, text = _rules()
+        assert rc == want_rc and "Traceback" not in text, text
+        assert "audited 1 session(s), 1 tool call(s)" in text, text
+    _with_tmp_store(body)
+
+
+def _noon(days_ago):
+    """Local noon `days_ago` days back: rows a few minutes apart share a day."""
+    import time
+    from datetime import datetime, timedelta
+    d = datetime.fromtimestamp(time.time()) - timedelta(days=days_ago)
+    return d.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _day(ts):
+    from datetime import datetime
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+
+
+_ALL_KINDS = [_pre(0, "a"),
+              ("PostToolUseFailure", 60, {"tool": "Bash", "tool_use_id": "a", "error": True}),
+              ("PermissionDenied", 120, {"tool": "Bash", "tool_use_id": "b"})]
+
+
+def test_rules_young_store_prints_no_capture_start_lines():
+    def body(t):
+        _seed("s1", _ALL_KINDS, base=_noon(3))      # store is younger than the 7d window
+        _rc, text = _rules()
+        assert "partial" not in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_kind_first_seen_later_the_same_day_prints_nothing():
+    def body(t):
+        _seed("s1", [_pre(0, "a")] + _ALL_KINDS[1:], base=_noon(3))
+        _seed("s2", [("Stop", -3600, {})], base=_noon(3))   # same day, earlier
+        _rc, text = _rules()
+        assert "partial" not in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_capture_start_line_needs_a_row_on_an_earlier_day():
+    def body(t):
+        _seed("s0", [("Stop", 0, {})], base=_noon(4))
+        _seed("s1", _ALL_KINDS, base=_noon(3))
+        _rc, text = _rules()
+        day = _day(_noon(3))
+        for label in ("call ids", "failures", "permission denials"):
+            assert f"partial — {label} not captured before {day}\n" in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_window_without_rows_prints_no_never_captured_line():
+    import time
+    def body(t):
+        _seed("s1", [_pre(0, tid=None)], base=time.time() - 3 * _DAY)
+        _rc, text = _rules("--since", "1d")
+        assert "partial" not in text, text
+    _with_tmp_store(body)
+
+
+def test_check_failure_first_seen_later_the_same_day_prints_nothing():
+    def body(t):
+        _seed("s1", _calls(2) + [_failure(60)], base=_noon(3))
+        _rc, text = _check({"range": "all", "max_tool_fail_rate": 100.0, "health_floor": 0})
+        assert "failures" not in text, text
+    _with_tmp_store(body)
+
+
+def test_show_builds_line_is_not_recorded_or_the_string_entries():
+    from llmsnitch import store
+    def body(t):
+        _seed("s1", _calls(1))
+        assert "build     not recorded\n" in _show()
+        for bad, want in (("abc", "not recorded"), ({"a": 1}, "not recorded"),
+                          ([1, None], "not recorded"),
+                          (["aaaaaaaaaaaa", 5, "bbbbbbbbbbbb"], "aaaaaaaaaaaa, bbbbbbbbbbbb")):
+            meta = store.read_meta("s1")
+            meta["builds"] = bad
+            store.write_meta("s1", meta)
+            assert f"build     {want}\n" in _show(), (bad, _show())
     _with_tmp_store(body)
 
 

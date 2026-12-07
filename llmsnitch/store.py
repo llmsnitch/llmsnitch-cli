@@ -11,6 +11,8 @@ import re
 import time
 from pathlib import Path
 
+from . import UNKNOWN_BUILD
+
 
 class AmbiguousSession(Exception):
     """Raised by resolve_session when a token prefix matches ≥2 sessions."""
@@ -118,7 +120,10 @@ def read_meta(session_id):
 
 def add_build(meta, build):
     """Append `build` to meta["builds"] (first-seen order) unless it is already
-    the last entry. A malformed existing field is replaced."""
+    the last entry. A malformed existing field is replaced; an unknown build
+    leaves the field as it was."""
+    if build == UNKNOWN_BUILD:
+        return
     builds = meta.get("builds")
     builds = [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
     if not builds or builds[-1] != build:
@@ -243,43 +248,59 @@ _CAPTURE = {
 }
 
 
-def record_bounds():
+def record_bounds(since=0.0):
     """What the Record itself shows it could not have seen, computed on read
-    (one pass, no cache). Returns (starts, observed):
-      starts   {kind: earliest ts} over claude-code sessions, for each capture
-               kind that appears at all;
-      observed {harness: {"errors": bool, "denied": bool}}, True when that
-               counter is non-zero in at least one session of the harness."""
-    starts, observed = {}, {}
+    (one pass, no cache). Returns (starts, observed, first_row):
+      starts    {kind: earliest ts} over claude-code sessions, for each capture
+                kind that appears at all;
+      observed  {harness: {"errors": bool, "denied": bool}}, True when that
+                counter is non-zero in at least one session of the harness;
+      first_row earliest ts at or after `since` of any claude-code row, or
+                None when the window holds none."""
+    starts, observed, first_row = {}, {}, None
     for sid, _ in list_sessions():
-        s = summarize(sid)
-        h = observed.setdefault(s["harness"], {"errors": False, "denied": False})
+        harness = read_meta(sid).get("harness", "claude-code")
+        h = observed.setdefault(harness, {"errors": False, "denied": False})
+        try:
+            s = summarize(sid)
+        except TypeError:   # a row whose ts is not a number: counters unknown
+            s = {"errors": 0, "denied": 0}
         h["errors"] = h["errors"] or bool(s["errors"])
         h["denied"] = h["denied"] or bool(s["denied"])
-        if s["harness"] != "claude-code":
+        if harness != "claude-code":
             continue
         for ev in iter_events(sid):
             ts = ev.get("ts")
             if not isinstance(ts, (int, float)):
                 continue
+            if ts >= since and (first_row is None or ts < first_row):
+                first_row = ts
             for kind, (_, match) in _CAPTURE.items():
                 if match(ev) and ts < starts.get(kind, ts + 1):
                     starts[kind] = ts
-    return starts, observed
+    return starts, observed, first_row
 
 
-def capture_gaps(starts, kinds, window_start):
-    """`partial — ...` lines for each kind in `kinds` first captured after
-    `window_start`, or never captured."""
+def _local_day(ts):
+    return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def partial_lines(starts, kinds, first_row):
+    """`partial — ...` lines for the capture kinds the window's own hook-recorded
+    rows could have lacked. `first_row` is the earliest such row in the window
+    (None: the window holds none, so no line). A kind never captured always
+    gets a line; one first captured later gets a line only when a window row
+    lies on an earlier local day than the kind's start day."""
     lines = []
+    if first_row is None:
+        return lines
     for kind in kinds:
         label = _CAPTURE[kind][0]
         first = starts.get(kind)
         if first is None:
             lines.append(f"partial — {label} never captured")
-        elif first > window_start:
-            day = time.strftime("%Y-%m-%d", time.localtime(first))
-            lines.append(f"partial — {label} not captured before {day}")
+        elif _local_day(first_row) < _local_day(first):
+            lines.append(f"partial — {label} not captured before {_local_day(first)}")
     return lines
 
 

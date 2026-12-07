@@ -96,7 +96,7 @@ def cmd_list(out, argv=()):
         return 0
 
     id_col_w = max(max(len(prefixes[sid]) for sid, _ in summaries), 2)
-    _, observed = store.record_bounds()
+    _, observed, _ = store.record_bounds()
 
     out.write(f"{'ID':<{id_col_w}} {'HARNESS':<12} {'FIRST EVENT':<17} {'TOOLS':>5} {'ERR':>4} "
               f"{'HEALTH':>6} ENDED\n")
@@ -122,7 +122,7 @@ def cmd_show(token, out):
         out.write(f"[ERROR] no such session: {token}\n")
         return 2
     s = store.summarize(sid)
-    _, observed = store.record_bounds()
+    _, observed, _ = store.record_bounds()
     seen = observed[s["harness"]]
     errors = f"{s['errors']} errors" if seen["errors"] else "errors not observed"
     out.write(f"session   {s['session_id']}\n"
@@ -135,7 +135,8 @@ def cmd_show(token, out):
         from . import witness
         out.write(witness.session_line(sid) + "\n")
     builds = store.read_meta(sid).get("builds")
-    out.write("build     " + (", ".join(builds) if builds else "build not recorded") + "\n")
+    builds = [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
+    out.write("build     " + (", ".join(builds) or "not recorded") + "\n")
     if s.get("signals_partial"):   # honest degradation (contract C4)
         out.write(f"health    partial — {s['signals_partial']}\n")
     if s.get("total_tokens"):

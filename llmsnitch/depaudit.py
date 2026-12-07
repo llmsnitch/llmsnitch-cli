@@ -30,7 +30,7 @@ from pathlib import Path
 import llmsnitch
 
 from . import bulletin, intake, store
-from .scan import _Parser
+from .scan import _Parser, _partial_notes
 
 _SEV_RANK = {None: 0, "low": 1, "moderate": 2, "high": 3, "critical": 4}
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
@@ -382,17 +382,12 @@ def _route_to_notifier(findings):
 
 # -- emitters -----------------------------------------------------------------
 
-def _partial_notes(meta):
-    return (["notify layer unavailable — findings shown here only"]
-            if meta.get("notify_routed") is False else [])
-
-
 def to_text(meta, findings):
     age = meta.get("bulletin_age_days")
     age_s = f"{age:.1f}d" if age is not None else "unknown"
     lines = [f"dep-audit: {meta['intakes']} intakes, {meta['envs']} envs, "
              f"bulletin age {age_s}, build {meta.get('build')}"]
-    lines += [f"note: {n}" for n in _partial_notes(meta)]
+    lines += [f"note: {n}" for n in _partial_notes(meta, "shown")]
     if not findings:
         lines.append("[OK] no findings")
     else:
@@ -420,7 +415,7 @@ def to_text(meta, findings):
 
 
 def to_json(meta, findings):
-    meta = dict(meta, partial=_partial_notes(meta))
+    meta = dict(meta, partial=_partial_notes(meta, "shown"))
     return json.dumps({"meta": meta, "findings": findings}, indent=2) + "\n"
 
 

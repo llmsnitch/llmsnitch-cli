@@ -151,13 +151,13 @@ def cmd_check(cfg, out, settings_path=None):
               f"build {llmsnitch.build_id()}\n")
     if calls == 0:
         out.write("partial — no tool calls judged\n")
-    starts, observed = store.record_bounds()
+    window_start = min((s["started_at"] or 0 for s in summaries), default=0)
+    starts, observed, first_row = store.record_bounds(window_start)
     for h in sorted({s["harness"] for s in summaries}):
         if not observed[h]["errors"]:
             out.write(f"partial — errors not observed for {h}\n")
     if any(s["harness"] == "claude-code" for s in summaries):
-        window_start = min(s["started_at"] or 0 for s in summaries)
-        for line in store.capture_gaps(starts, ("failures",), window_start):
+        for line in store.partial_lines(starts, ("failures",), first_row):
             out.write(line + "\n")
     verdict, findings = evaluate(cfg, summaries)
     # Honest disablement (contract C4): a health verdict computed over a

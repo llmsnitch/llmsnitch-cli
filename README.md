@@ -104,12 +104,17 @@ disable = sudo
 the installed source, so two installs with the same version number but
 different code read differently. The same build appears on the `check`,
 `rules`, `witness`, `scan` and `depaudit` summaries and in a session's
-`show`. Anything recorded before builds were stamped reads "build not
-recorded".
+`show`. If the installed source cannot be read in full (a dangling symlink,
+an unreadable file), the build reads "build unknown" and nothing else about
+the command changes. Anything recorded before builds were stamped reads
+"build not recorded" in `show`.
 
 A verdict that could not see everything says so on a `partial — ...` line:
 which kind of capture (failures, permission denials, call ids) only starts on
-a given date, or was never captured, and a counter that is zero in every
+a given date, or was never captured. A start-date line appears only when the
+verdict's window holds hook-recorded rows from an earlier day than that
+start; a never-captured line only when the window holds any hook-recorded
+row. A counter that is zero in every
 session of a harness prints "not observed" instead of 0. A partial verdict
 keeps its exit code; the line is there so you do not read a pass as more than
 it was.
