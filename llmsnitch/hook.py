@@ -73,15 +73,17 @@ _FLAG = re.compile(
 # A PEM private key: the header, RFC 1421 header lines, base64 body lines and
 # the END line; also inside a JSON-escaped string (\\n between lines). Only
 # body-shaped text is taken, so a bare header hides nothing after it: a body
-# line is 16+ base64 characters, a shorter one only right before END.
+# line is 16+ base64 characters, a shorter one only right before END. Line
+# breaks between parts are bounded ({1,8}) so whitespace padding cannot make
+# the match backtrack; header-line values keep to the RFC 1421 alphabet.
 # Lives here, not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
 _NL = r"(?:\s|\\[nr])"
 _PEM_KEY = re.compile(
     r"-----BEGIN[ A-Z]*PRIVATE KEY-----"
-    r"(?:" + _NL + r"+(?:Proc-Type|DEK-Info):[^\n\\]*)*"
-    r"(?:" + _NL + r"+[A-Za-z0-9+/=]{16,})*"
-    r"(?:" + _NL + r"+[A-Za-z0-9+/=]{1,15}(?=" + _NL + r"*-----END))?"
-    r"(?:" + _NL + r"*-----END[ A-Z]*PRIVATE KEY-----)?")
+    r"(?:" + _NL + r"{1,8}(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]*)*"
+    r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{16,})*"
+    r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{1,15}(?=" + _NL + r"{0,8}-----END))?"
+    r"(?:" + _NL + r"{0,8}-----END[ A-Z]*PRIVATE KEY-----)?")
 # A credential opener whose quoted value is still open at the end of the
 # scanned text: the window ended inside the value (plan 021 rev 13).
 _OPEN_VALUE = re.compile(

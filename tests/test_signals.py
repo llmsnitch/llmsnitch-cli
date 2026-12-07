@@ -1028,6 +1028,9 @@ def test_pem_header_without_body_hides_no_command():
         "comment": "# -----BEGIN RSA PRIVATE KEY-----\n" + push,
         "end-after": "echo \"-----BEGIN RSA PRIVATE KEY-----\"; " + push
                      + "\n-----END RSA PRIVATE KEY-----",
+        # a header-line value keeps to the RFC 1421 alphabet: no command in it
+        "proc-type": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 1; " + push,
+        "dek-info": "-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: AES-128-CBC,AB; " + push,
     }
 
     def body(t):
@@ -1041,6 +1044,22 @@ def test_pem_header_without_body_hides_no_command():
             assert "BEGIN" not in ev["input"]["command"], sid
         rc, text = _rules()
         assert rc == 1 and text.count("force-push ran") == len(cases), text
+    _with_tmp_store(body)
+
+
+def test_pem_header_padding_stays_inside_the_hook_budget():
+    # whitespace after a bare header must not make the PEM match backtrack:
+    # unbounded separators cost ~1 s for these payloads, bounded ones ~0.25 s
+    header = "-----BEGIN RSA PRIVATE KEY-----"
+    shapes = {"spaces": header + " " * 4096,
+              "escaped-crlf": header + "\\r\\n" * 1024,
+              "mixed": header + " \t\n\r" * 1024}
+
+    def body(t):
+        for name, s in shapes.items():
+            strings = [[s] * 50 for _ in range(32)]          # 1,600 strings
+            took = _median_cpu("pem-" + name, strings)
+            assert took < 0.6, (name, took)
     _with_tmp_store(body)
 
 
