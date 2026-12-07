@@ -766,7 +766,7 @@ def test_window_end_cannot_leak_a_partial_credential():
         hook.handle("PreToolUse", _payload("PreToolUse", sid="edge", tool_name="Write",
                                            tool_input={"file_path": "/p/e", "content": edge}))
         # redaction shrinks the whole string below the cap: stored whole, no cut
-        head = "s​k-" + "b" * 20 + " " + "x" * 100 + "\n"
+        head = "s\u200bk-" + "b" * 20 + " " + "x" * 100 + "\n"
         start = 'DB_PASSWORD="hunter two'
         fill = hook._MAX_STR + hook._MARGIN - len(head) - len(start) - 5
         big = (head + " sk-" + "b" * fill + " " + start
@@ -1018,6 +1018,70 @@ def test_window_growth_is_bounded_per_call():
             assert "ant-api03" not in joined and "TTTTTTTT" not in joined
     _with_tmp_store(body)
     assert not any(hasattr(hook, n) for n in ("_WHOLE", "_BUDGET", "_SMALL"))
+
+
+def test_pem_header_without_body_hides_no_command():
+    from tests.test_bounds import _rules
+    push = "git " + "push " + "--" + "force" + " origin main"
+    cases = {
+        "echo": "echo '-----BEGIN PRIVATE KEY-----' >/dev/null; " + push,
+        "comment": "# -----BEGIN RSA PRIVATE KEY-----\n" + push,
+        "end-after": "echo \"-----BEGIN RSA PRIVATE KEY-----\"; " + push
+                     + "\n-----END RSA PRIVATE KEY-----",
+    }
+
+    def body(t):
+        for sid, cmd in cases.items():
+            hook.handle("PreToolUse", _payload("PreToolUse", sid=sid, tool_name="Bash",
+                                               tool_use_id=sid, tool_input={"command": cmd}))
+            hook.handle("PostToolUse", _payload("PostToolUse", sid=sid, tool_name="Bash",
+                                                tool_use_id=sid, tool_response={"stdout": ""}))
+            (ev,) = [e for e in store.iter_events(sid) if e["event"] == "PreToolUse"]
+            assert push in ev["input"]["command"], (sid, ev["input"]["command"])
+            assert "BEGIN" not in ev["input"]["command"], sid
+        rc, text = _rules()
+        assert rc == 1 and text.count("force-push ran") == len(cases), text
+    _with_tmp_store(body)
+
+
+def test_spent_growth_allowance_cannot_expose_a_quoted_password():
+    words = ("Kp7Rt5", "Lm9Nb3", "Vc2Xz8", "Hj4Df6")
+    secret = " ".join(words)
+    tok = "sk-" + "A" * 597
+    spender = (tok + " ") * 110                      # ~66 KB of redactable tokens
+    head = tok + " "
+
+    def crossing(opener, close):
+        # the value starts just before the raw window end and runs past it
+        start = B + hook._MARGIN - 20 - len(opener)
+        return (head + ("a " * 2000)[:start - len(head)] + opener + secret + close
+                + " end " + "d " * 2000)
+
+    for opener, close in (('password="', '"'), ('--password "', '"'),
+                          ("api_key: '", "'")):
+        cmd = crossing(opener, close)
+        for spenders in (0, 5):
+            ti = {"a": [spender] * spenders, "command": cmd}
+            cleaned, cuts = hook.clean_input(ti)
+            stored = cleaned["command"]
+            assert not any(w in stored for w in words), (opener, spenders, stored[-80:])
+            assert "command" in cuts, (opener, spenders, cuts)
+    # a quoted value longer than 256 characters whose closing quote is past the
+    # final window: no part of it is stored
+    long_val = "q" * 300 + " " + "Zz9" * 400
+    text = "x " * 990 + 'token="' + long_val + '" tail ' + "w " * 3000
+    stored = hook.clean_input({"c": text})[0]["c"]
+    assert "qqqq" not in stored and "Zz9" not in stored, stored[-80:]
+
+
+def test_window_end_snaps_past_a_token_it_would_cut():
+    # userinfo of a URL is matched only with its "@": a credential that crosses
+    # the raw window end is seen whole only because the end snaps to whitespace
+    url = "https://deploy:" + "p" * 700 + "@db.internal/x"
+    text = "x " * 950 + url + " " + "y " * 2000
+    assert text.index("https://") < B < B + hook._MARGIN < text.index("@db")
+    stored = hook.clean_input({"c": text})[0]["c"]
+    assert "pppp" not in stored and "<redacted>" in stored, stored[-80:]
 
 
 if __name__ == "__main__":

@@ -1103,7 +1103,10 @@ def test_codex_hostile_calls_never_drop_the_session():
         pre = _by_tuid(evs, "PreToolUse")
         assert sorted(pre) == ["c_deep", "c_ok", "c_push"], sorted(pre)
         assert pre["c_ok"]["input"] == {"command": "git status"}
-        assert "arguments" in pre["c_deep"]["input"], pre["c_deep"]
+        # Python 3.9 raises RecursionError (raw fallback); newer Pythons parse it
+        # and clean_input caps the depth: either way the call row is kept
+        deep = pre["c_deep"]["input"]
+        assert "arguments" in deep or "<deep>" in json.dumps(deep), deep
         loaded = rules.load_rules("/nonexistent")
         flagged = rules.check_events(loaded, list(store.iter_events(_CALLS_SID)))
         assert [b["rule"] for b in flagged] == ["force-push"], flagged

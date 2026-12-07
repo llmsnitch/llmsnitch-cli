@@ -70,11 +70,24 @@ _FLAG = re.compile(
     r"(--[A-Za-z0-9_-]{0,30}?(?:" + _CRED_NAMES + r")[ \t]+)"
     r"""("[^"\n]+"|'[^'\n]+'|[^\s"'-]\S*)""",
     re.IGNORECASE)
-# The body of a PEM private key, header through END line (or the end of the
-# window); also matches the same block inside a JSON-escaped string. Lives here,
-# not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
-_PEM_KEY = re.compile(r"-----BEGIN[ A-Z]*PRIVATE KEY-----.*?(?:-----END[ A-Z]*PRIVATE KEY-----|\Z)",
-                      re.DOTALL)
+# A PEM private key: the header, RFC 1421 header lines, base64 body lines and
+# the END line; also inside a JSON-escaped string (\\n between lines). Only
+# body-shaped text is taken, so a bare header hides nothing after it: a body
+# line is 16+ base64 characters, a shorter one only right before END.
+# Lives here, not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
+_NL = r"(?:\s|\\[nr])"
+_PEM_KEY = re.compile(
+    r"-----BEGIN[ A-Z]*PRIVATE KEY-----"
+    r"(?:" + _NL + r"+(?:Proc-Type|DEK-Info):[^\n\\]*)*"
+    r"(?:" + _NL + r"+[A-Za-z0-9+/=]{16,})*"
+    r"(?:" + _NL + r"+[A-Za-z0-9+/=]{1,15}(?=" + _NL + r"*-----END))?"
+    r"(?:" + _NL + r"*-----END[ A-Z]*PRIVATE KEY-----)?")
+# A credential opener whose quoted value is still open at the end of the
+# scanned text: the window ended inside the value (plan 021 rev 13).
+_OPEN_VALUE = re.compile(
+    r"(?:(?:" + _CRED_NAMES + r")(?:\\?[\"'])?[ \t]{0,8}[:=]>?[ \t]{0,8}"
+    r"|--[A-Za-z0-9_-]{0,30}?(?:" + _CRED_NAMES + r")[ \t]+)\\?\Z",
+    re.IGNORECASE)
 # A dict key that names a credential: its string value is redacted whole.
 _CRED_KEY = re.compile(r"(?:" + _CRED_NAMES + r")\Z", re.IGNORECASE)
 # US SSN: not area 000, 666 or 9xx; not group 00; not serial 0000.
@@ -173,7 +186,19 @@ def _redact(obj, cap, room=None):
             break
         prev = e
         w = min(max(w, e) * 2, _MAX_WINDOW)
+    if e < n:
+        red = _close_open_value(red)
     return red[:cap], e < n or len(red) > cap
+
+
+def _close_open_value(red):
+    """The window ended inside a quoted credential value: redact it to the end.
+    Its opening quote is the last quote of its kind, with no newline after it."""
+    for q in '"\'':
+        i = red.rfind(q)
+        if i >= 0 and "\n" not in red[i:] and _OPEN_VALUE.search(red[max(0, i - 80):i]):
+            return red[:i + 1] + "<redacted>"
+    return red
 
 
 def _is_credential(v):
