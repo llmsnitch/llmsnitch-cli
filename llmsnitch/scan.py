@@ -685,11 +685,14 @@ def _drift_finding(scan_id, art, cls, agent, change, sha, evidence=None):
 
 # -- novelty diff vs previous scan (spec §2.5 edge discipline) ---------------
 
-def _previous_fingerprints():
+def _previous_fingerprints(reraised=None):
     """{fingerprint: artifact} still open after every stored scan, oldest
     first: a finding row opens, a tombstone closes. Folding the whole
     history is what lets an out-of-scope finding carry forward (D11) —
     a scan that neither re-emits nor tombstones it leaves it open.
+    `reraised`, a set the caller passes in, is filled by the same fold with
+    the fingerprints whose latest row was a re-raise (so a scan that skips
+    the artifact cannot make a paged re-raise look new again).
     None when no scan has ever run."""
     scans = store.base_dir() / "scans"
     try:
@@ -713,10 +716,16 @@ def _previous_fingerprints():
                 continue
             if not isinstance(row, dict):
                 continue
+            fp = row.get("fingerprint")
             if row.get("resolved"):
-                fps.pop(row.get("fingerprint"), None)
+                fps.pop(fp, None)
             else:
-                fps[row.get("fingerprint")] = row.get("artifact")
+                fps[fp] = row.get("artifact")
+            if reraised is not None:
+                if row.get("reraised") and not row.get("resolved"):
+                    reraised.add(fp)
+                else:
+                    reraised.discard(fp)
     return fps
 
 
@@ -824,10 +833,8 @@ def run_scan(roots=None, rebaseline=False, trigger="manual"):
     scan_id = d.name
     started = store.now()
     targets, skipped = discover(roots)
-    prev_fps = _previous_fingerprints()
-    latest = _load_latest_scan()   # read before this scan's dir exists
-    was_reraised = {r.get("fingerprint") for r in (latest[1] if latest else ())
-                    if r.get("reraised")}
+    was_reraised = set()
+    prev_fps = _previous_fingerprints(was_reraised)   # before this scan's dir exists
 
     findings, current, files_scanned = [], {}, 0
     for path, cls, agent in targets:

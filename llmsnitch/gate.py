@@ -11,7 +11,9 @@ scores 100 (nothing failed).
 
 import configparser
 import json
+import math
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -204,7 +206,14 @@ def _load_state():
     r = raw.get("routed")
     routed = {k: v for k, v in r.items() if isinstance(k, str)} \
         if isinstance(r, dict) else {}
-    return (raw["since"] if _num(raw.get("since")) else None), routed
+    since = raw.get("since")   # NaN, ±inf, negative: as good as missing
+    ok = _num(since) and math.isfinite(since) and since >= 0
+    return (since if ok else None), routed
+
+
+def _plain(v):
+    """Session meta is the watched harness's: no control characters in a banner."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(v))
 
 
 def _save_state(since, routed):
@@ -267,10 +276,13 @@ def _patrol(out):
         if sid in routed:
             continue
         s = by_sid[sid]
+        harness = _plain(s["harness"] if isinstance(s["harness"], str)
+                         else "claude-code")
         subject = (f"{sid[:8]} {', '.join(f['reasons'])} "
-                   f"(tools {f['tool_calls']}, errors {f['errors']}) {s['cwd']}")
+                   f"(tools {f['tool_calls']}, errors {f['errors']}) "
+                   f"{_plain(s['cwd'])}")
         fs_notify.notify("session-check", "check_breach", subject,
-                         actor_bucket=f"{s['harness']}:{sid[:8]}")
+                         actor_bucket=f"{harness}:{sid[:8]}")
         routed[sid] = started
     _save_state(started, routed)
     return code
