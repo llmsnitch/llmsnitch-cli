@@ -316,7 +316,7 @@ def partial_lines(starts, kinds, first_row):
     (None: the window holds none, so no line). A kind with no start date always
     gets a line; one first recorded later gets a line only when a window row
     lies on an earlier local day than the kind's start day. Kind "whole strings"
-    says earlier strings may be cut at 2,000 characters; the rest say what was
+    says earlier strings may be cut at the old cap (hook._MAX_STR); the rest say what was
     not recorded."""
     lines = []
     if first_row is None:
@@ -332,7 +332,8 @@ def partial_lines(starts, kinds, first_row):
             continue
         if kind == "whole strings":
             when = f"strings recorded before {day}" if day else "recorded strings"
-            lines.append(f"partial — {when} may be cut at 2,000 characters without a mark")
+            from .hook import _MAX_STR   # hook imports store: import late
+            lines.append(f"partial — {when} may be cut at {_MAX_STR:,} characters without a mark")
         else:
             lines.append(f"partial — no {label} recorded" + (f" before {day}" if day else ""))
     return lines

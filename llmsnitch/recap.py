@@ -14,11 +14,11 @@ from .cli import _fmt_ts, _unique_prefix
 
 _DEFAULT_WINDOW = 12 * 3600  # seconds
 
-_COMMIT_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*git(?:\s+-C\s+\S+)?\s+commit\b")
+_COMMIT_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+commit\b")
 
-_PUSH_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*git(?:\s+-C\s+\S+)?\s+push\b([^\n;&|]*)")
+_PUSH_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+push\b([^\n;&|]*)")
 
-_PR_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*gh\s+pr\s+create\b")
+_PR_RE = re.compile(r"(?:^|[;&|()\n])\s*gh\s+pr\s+create\b")
 
 _WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 

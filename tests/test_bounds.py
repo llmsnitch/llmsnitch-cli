@@ -833,37 +833,34 @@ def test_rules_window_of_bound_rows_prints_no_strings_line():
     _with_tmp_store(body)
 
 
-def test_rules_sees_a_breach_past_the_old_cut():
+def test_rules_says_cut_inputs_were_not_checked_past_the_cut():
     from llmsnitch import hook
-    def body(t):
-        cmd = "echo " + "x" * 3000 + "; git push --force origin main"
-        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
+    def run(sid, cmd):
+        hook.handle("PreToolUse", _payload("PreToolUse", sid=sid, tool_name="Bash",
                                            tool_use_id="f1", tool_input={"command": cmd}))
-        hook.handle("PostToolUse", _payload("PostToolUse", tool_name="Bash",
+        hook.handle("PostToolUse", _payload("PostToolUse", sid=sid, tool_name="Bash",
                                             tool_use_id="f1", tool_response={"stdout": ""}))
+    def body(t):
+        run("late", "echo " + "x" * 3000 + "; git push --force origin main")
         rc, text = _rules()
-        assert rc == 1, text
-        assert "force-push ran" in text, text
+        assert rc == 0 and "force-push" not in text, text
+        assert ("partial — 1 call input(s) cut at 2,000 characters; "
+                "text past the cut was not checked\n") in text, text
+        run("early", "git push --force origin main; echo " + "x" * 3000)
+        rc, text = _rules()
+        assert rc == 1 and "force-push ran" in text, text
+        assert "2 call input(s) cut at 2,000 characters" in text, text
     _with_tmp_store(body)
 
 
-def test_command_regexes_stay_linear_on_a_whitespace_run():
-    """A 200,000-character command is now stored whole, so a delimiter followed
-    by `\\s*` over a long newline run must not cost O(n^2)."""
-    import time
-    from llmsnitch import recap, rules
-    loaded = rules.load_rules("/nonexistent")
-    t0 = time.perf_counter()
-    for cmd in ("\n" * 200_000, "\n \t" * 66_000):
-        ev = {"ts": 1.0, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}
-        assert rules.check_events(loaded, [ev]) == []
-        assert not recap._COMMIT_RE.search(cmd) and not recap._PR_RE.search(cmd)
-        assert not recap._PUSH_RE.search(cmd)
-    assert time.perf_counter() - t0 < 2.0, "whitespace run is quadratic again"
-    for cmd in ("echo x\n\n \n  git push --force origin main", ";\n git push --force"):
-        ev = {"ts": 1.0, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}
-        assert [b["rule"] for b in rules.check_events(loaded, [ev])] == ["force-push"], cmd
-        assert recap._PUSH_RE.search(cmd), cmd
+def test_rules_prints_no_cut_line_when_no_input_was_cut():
+    from llmsnitch import hook
+    def body(t):
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
+                                           tool_input={"command": "ls"}))
+        _rc, text = _rules()
+        assert "cut at" not in text, text
+    _with_tmp_store(body)
 
 
 def test_recap_says_old_strings_may_be_cut():

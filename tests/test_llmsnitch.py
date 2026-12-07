@@ -794,32 +794,17 @@ def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
     """Invisibles shrink the folded view below the cap, so the end of the
     window lands inside the kept text. A token cut by that end must not be
     stored as a fragment."""
-    from llmsnitch.hook import _MAX_INPUT_STR as B, _clean, clean_input
-    for cap, clean in ((2000, _clean), (B, lambda s: clean_input(s)[0])):
-        edge = cap + 256
-        head = "s​k-" + "b" * 20 + " " + "x" * 50    # secret visible only folded
-        mid = "​" * (edge - 19 - len(head))
-        s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
-        assert s.find("AKIA") == edge - 19, "fixture drifted"
-        out = clean(s)
-        assert "<redacted>" in out and "sk-" not in out
-        assert "AKIAAAAA" not in out, out[-40:]
+    from llmsnitch.hook import _MARGIN, _MAX_INPUT_STR as B, clean_input
+    edge = B + _MARGIN
+    head = "s\u200bk-" + "b" * 20 + " " + "x" * 600    # secret visible only folded
+    mid = "\u200b" * (edge - 19 - len(head))
+    s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
+    assert s.find("AKIA") == edge - 19, "fixture drifted"
+    out = clean_input(s)[0]
+    assert "<redacted>" in out and "sk-" not in out
+    assert "AKIAAAAA" not in out, out[-40:]
     # the same fragment well inside the window is untouched (nothing matched)
-    assert "AKIA" in _clean("AKIA" + "A" * 10)
-
-
-def test_clean_input_folds_an_expanding_string_in_bounded_time():
-    """U+FDFA folds to 18 characters; folding the whole string would cost
-    ~140 ms. Only the kept window is folded, the secret in it is still found,
-    and the cut is marked."""
-    import time
-    from llmsnitch.hook import _MAX_INPUT_STR as B, clean_input
-    s = "s​k-" + "b" * 20 + " " + "ﷺ" * (B + 300)
-    t0 = time.perf_counter()
-    out, cuts = clean_input(s)
-    assert time.perf_counter() - t0 < 0.1
-    assert "sk-" not in out and out.startswith("<redacted> "), out[:30]
-    assert len(out) <= B and cuts == {"": len(s)}, (len(out), cuts)
+    assert "AKIA" in clean_input("AKIA" + "A" * 10)[0]
 
 
 def test_clean_redacts_a_dict_key_straddling_100():

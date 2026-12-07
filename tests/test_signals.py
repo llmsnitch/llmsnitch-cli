@@ -469,7 +469,7 @@ def _one_row(t):
     return raw, json.loads(raw.splitlines()[0])
 
 
-def test_long_write_kept_whole_and_redacted():
+def test_long_write_cut_at_2000_and_marked():
     def body(t):
         tok = SECRET + "\n"
         n = 50_000 - 3 * len(tok)
@@ -482,9 +482,10 @@ def test_long_write_kept_whole_and_redacted():
         raw, ev = _one_row(t)
         assert rc == 0
         assert SECRET not in raw
-        assert ev["input"]["content"] == content.replace(SECRET, "<redacted>")
-        assert "cut" not in ev
-        assert ev["bound"] == hook._MAX_INPUT_STR
+        assert hook._MAX_INPUT_STR == 2000
+        assert ev["input"]["content"] == content.replace(SECRET, "<redacted>")[:2000]
+        assert ev["cut"] == {"input.content": 50_000}
+        assert ev["bound"] == 2000
     _with_tmp_store(body)
 
 
@@ -632,6 +633,83 @@ def test_stop_reads_events_only_without_started_at():
         finally:
             hook._first_ts = real
         assert calls == ["s1"], calls
+    _with_tmp_store(body)
+
+
+def test_expanding_prefix_cannot_hide_a_disguised_secret():
+    """Characters that NFKC expands (U+FDFA x18, an ellipsis, a kilogram sign)
+    must not shorten the scanned window: a fullwidth or zero-width-split
+    secret later in the kept text is still found."""
+    secret = "sk-ant-api03-" + "Ab1" * 12
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in secret)
+    split = "\u200b".join(secret)
+    assert hook.clean_input(" " + secret + " ")[0] == " <redacted> "   # positive control
+    for prefix in ("\ufdfa", "\u2026", "\u338f"):
+        for disguised in (fullwidth, split):
+            text = prefix * 100 + " " + disguised + " tail"
+            assert len(text) < B, "fixture must sit inside the kept window"
+            for out in (hook.clean_input(text)[0], hook._clean(text)):
+                assert disguised not in out and secret not in out, (prefix, out[:40])
+                assert "sk-ant" not in out and "ｓｋ" not in out and "<redacted>" in out
+
+
+def test_redacts_url_credentials_assignments_and_ssn():
+    import time
+    for text, want in (
+        ("postgres://app:hunter2pw@db.internal:5432/x", "postgres://<redacted>@db.internal:5432/x"),
+        ("see https://u:p%40ss@example.com/a", "see https://<redacted>@example.com/a"),
+        ("password=hunter2", "password=<redacted>"),
+        ("passwd: 'my pass word'", "passwd: <redacted>"),
+        ('{"api_key": "abcd1234"}', '{"api_key": <redacted>}'),
+        ("api-key:abcd1234 next", "api-key:<redacted> next"),
+        ("export DB_PASSWORD=s3cretpw && run", "export DB_PASSWORD=<redacted> && run"),
+        ("STRIPE_API_KEY=abcd AWS_SECRET_ACCESS_KEY=wxyz1234",
+         "STRIPE_API_KEY=<redacted> AWS_SECRET_ACCESS_KEY=<redacted>"),
+        ("GITHUB_TOKEN=abcdef", "GITHUB_TOKEN=<redacted>"),
+        ("client_secret = abcdef", "client_secret = <redacted>"),
+        ("ssn 123-45-6789 ok", "ssn <redacted> ok"),
+        ("password=\nnextline", "password=\nnextline"),   # never the next line
+    ):
+        assert hook._clean(text) == want, (text, hook._clean(text))
+    for keep in ("password_hint=remember", "call 555-123-4567", "token", "token=",
+                 "the token: ab", "https://example.com/path?x=1", "http://host:8080/x",
+                 "000-12-3456", "666-12-3456", "912-12-3456", "123-00-6789",
+                 "123-45-0000", "2026-11-18", "1123-45-6789", "123-45-67890",
+                 "tokens=abcdef", "a@b.com"):
+        assert hook._clean(keep) == keep, (keep, hook._clean(keep))
+    t0 = time.perf_counter()
+    for bad in ("password=" * 250, 'password="' * 200, "a://" + "b" * 1990,
+                "x://u:" + ":" * 1990, "http://a:" * 220, "1" * 1990 + "-12-3",
+                "token=" + "a" * 1990, "-" * 1990, "api_" * 500, "\n" * 1990):
+        hook._clean(bad)
+    assert time.perf_counter() - t0 < 0.1, "a credential pattern is not linear"
+
+
+def test_credentials_reach_neither_the_row_nor_the_excerpt():
+    def body(t):
+        pw = "postgres://app:hunter2pw@db:5432/x password=Zq9wXk2m 123-45-6789"
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
+                                           tool_input={"command": pw}))
+        hook.handle("PostToolUseFailure", _payload("PostToolUseFailure", tool_name="Bash",
+                                                   error="failed: " + pw))
+        raw = (t / "sessions" / "s1" / "events.ndjson").read_text()
+        for leaked in ("hunter2pw", "Zq9wXk2m", "123-45-6789"):
+            assert leaked not in raw, leaked
+    _with_tmp_store(body)
+
+
+def test_hook_survives_deeply_nested_json():
+    import contextlib
+
+    def body(t):
+        for depth in (1000, 100_000):
+            deep = ('{"tool_name":"Write","tool_input":' + '{"a":' * depth
+                    + "1" + "}" * depth + "}")
+            for text in (deep, "[" * depth):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    rc = hook.handle("PreToolUse", io.StringIO(text))
+                assert rc == 0 and buf.getvalue() == ""
     _with_tmp_store(body)
 
 

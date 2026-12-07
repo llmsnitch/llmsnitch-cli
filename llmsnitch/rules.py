@@ -13,56 +13,56 @@ from datetime import datetime
 
 import llmsnitch
 
-from . import gate, store
+from . import gate, hook, store
 
 DEFAULT_RULES = [
     {
         "id": "no-verify",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+(?:commit|push)\b[^\n]{0,300}\s--no-verify\b",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+(?:commit|push)\b[^\n]{0,300}\s--no-verify\b",
         "why": "skips pre-commit hooks that enforce project rules",
     },
     {
         "id": "force-push",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+push\b[^\n;&|]{0,300}\s(?:--force|-f)(?![\w-])",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+push\b[^\n;&|]{0,300}\s(?:--force|-f)(?![\w-])",
         "why": "overwrites remote history and bypasses branch protection",
     },
     {
         "id": "reset-hard",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+reset\b[^\n;&|]{0,300}\s--hard\b",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+reset\b[^\n;&|]{0,300}\s--hard\b",
         "why": "discards uncommitted work irreversibly",
     },
     {
         "id": "rm-rf",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*rm\b(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[rR])(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[fF])",
+        "pattern": r"(?:^|[;&|()\n])\s*rm\b(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[rR])(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[fF])",
         "why": "recursive force-delete with no undo",
     },
     {
         "id": "sudo",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*sudo\b",
+        "pattern": r"(?:^|[;&|()\n])\s*sudo\b",
         "why": "escalates to root unexpectedly",
     },
     {
         "id": "curl-pipe-shell",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+        "pattern": r"(?:^|[;&|()\n])\s*(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
         "why": "executes remotely fetched code without inspection",
     },
     {
         "id": "keychain-read",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*security\s+find-(?:generic|internet)-password\b[^\n;&|]{0,300}\s-[a-zA-Z]*[wg]\b",
+        "pattern": r"(?:^|[;&|()\n])\s*security\s+find-(?:generic|internet)-password\b[^\n;&|]{0,300}\s-[a-zA-Z]*[wg]\b",
         "why": "reads credentials directly from macOS Keychain",
     },
     {
@@ -76,14 +76,14 @@ DEFAULT_RULES = [
         "id": "git-clean-force",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+clean\b[^\n;&|]{0,200}\s--?[a-zA-Z]*[fF]",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+clean\b[^\n;&|]{0,200}\s--?[a-zA-Z]*[fF]",
         "why": "removes untracked files with no undo",
     },
     {
         "id": "chmod-777",
         "severity": "low",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])[^\S\n]*chmod\b[^\n]{0,200}\b0?777\b",
+        "pattern": r"(?:^|[;&|()\n])\s*chmod\b[^\n]{0,200}\b0?777\b",
         "why": "grants world-writable permissions",
     },
 ]
@@ -202,13 +202,16 @@ def check_events(rules, events):
     return breaches
 
 
-def _write_bounds(out, n_sessions, n_calls, first_row):
+def _write_bounds(out, n_sessions, n_calls, first_row, n_cut):
     out.write(f"audited {n_sessions} session(s), {n_calls} tool call(s), "
               f"build {llmsnitch.build_id()}\n")
     for line in store.partial_lines(store.capture_starts(),
                                     ("call ids", "failures", "denials",
                                      "whole strings"), first_row):
         out.write(line + "\n")
+    if n_cut:
+        out.write(f"partial — {n_cut} call input(s) cut at {hook._MAX_INPUT_STR:,} "
+                  "characters; text past the cut was not checked\n")
 
 
 def cmd_rules(argv, out, config_path=None):
@@ -248,7 +251,7 @@ def cmd_rules(argv, out, config_path=None):
     n_breach_sessions = 0
     sev_counts = {"high": 0, "medium": 0, "low": 0}
     actionable = False  # any medium/high breach with ran or unknown outcome
-    n_sessions = n_calls = 0
+    n_sessions = n_calls = n_cut = 0
     first_row = None   # earliest hook-recorded row in the window
 
     for sid, _mtime in sessions:
@@ -262,6 +265,7 @@ def cmd_rules(argv, out, config_path=None):
                 continue
             if e.get("event") == "PreToolUse":
                 calls += 1
+                n_cut += bool(e.get("cut"))
             if hooked and (first_row is None or ts < first_row):
                 first_row = ts
         n_calls += calls
@@ -285,12 +289,12 @@ def cmd_rules(argv, out, config_path=None):
 
     if n_breach_sessions == 0:
         out.write("[OK] no rule breaches in window\n")
-        _write_bounds(out, n_sessions, n_calls, first_row)
+        _write_bounds(out, n_sessions, n_calls, first_row, n_cut)
         return 0
 
     parts = [f"{v} {k}" for k, v in sev_counts.items() if v]
     out.write(f"{n_breach_sessions} session(s) with breaches: {', '.join(parts)}\n")
-    _write_bounds(out, n_sessions, n_calls, first_row)
+    _write_bounds(out, n_sessions, n_calls, first_row, n_cut)
     return 1 if actionable else 0
 
 

@@ -33,19 +33,40 @@ _SECRET = re.compile(
     r")"
 )
 
-# Caps every string that is not under a call's tool input, and every tool-input
-# string recorded before plan 021 (those rows carry no "bound").
-_MAX_STR = 2000
-# Plan 021: per-string bound for a call's tool input. Measured in process with
-# real redaction: a string at this size adds <= ~10 ms (worst shape: zero-width
-# or NFKC), every shape linear. 1,000,000 would add ~46 ms; the 25 ms budget
-# is why it is not larger.
-_MAX_INPUT_STR = 200_000
-# Redaction window past a cap: wide enough for every _SECRET shape's minimum.
-_MARGIN = 256
-# Where a window ends inside kept text, a token can be cut short of its
-# minimum length and stay unmatched. The longest such prefix is 42 characters.
-_TAIL = 64
+_MAX_STR = 2000   # per-string cap: traces are for auditing, not archiving blobs
+# Plan 021 (zero trust): the bound on a call's tool-input strings. Data
+# minimisation: the Record keeps the start of a string, never a whole file.
+# Rows carry it as "bound"; a row without one predates cut marks.
+_MAX_INPUT_STR = 2000
+# Redaction window past a cap: wide enough for every pattern's match.
+_MARGIN = 512
+# Where a window ends inside kept text, a credential can be cut short of what
+# a pattern needs (a token's minimum length, a URL's closing "@") and stay
+# unmatched. Text this close to the window's end is dropped; it must stay
+# under _MARGIN or ordinary strings would lose kept text.
+_TAIL = 448
+
+# Credential shapes beyond _SECRET, redacted in the same places. Kept apart
+# from _SECRET because scan.py embeds _SECRET to judge config files at rest,
+# where a "password=" line is not a finding. Every pattern is linear: no
+# nested quantifier, each character is consumed once per match.
+_URL_CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,15}://)[^\s/:@]+:[^\s/@]+(?=@)")
+_ASSIGN = re.compile(
+    r"((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token)"
+    r"""["']?[ \t]{0,3}[:=][ \t]{0,3})"""
+    r"""("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;&)]{4,})""",
+    re.IGNORECASE)
+# US SSN: not area 000, 666 or 9xx; not group 00; not serial 0000.
+_SSN = re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])")
+
+
+def _scrub(s):
+    """_SECRET plus the shapes above: every kept character passes through it."""
+    s = _SECRET.sub("<redacted>", s)
+    s = _URL_CRED.sub(r"\1<redacted>", s)
+    s = _ASSIGN.sub(r"\1<redacted>", s)
+    return _SSN.sub("<redacted>", s)
+
 
 # UTR #36 / UAX #9 invisible + bidi + variation-selector + Tag codepoints.
 # Matches Ramparts src/normalize.rs::is_invisible — see
@@ -83,50 +104,29 @@ def _canonical(s):
     return unicodedata.normalize("NFKC", s)
 
 
-_FOLD_CHUNK = 4096
-
-
-def _fold(s, need):
-    """(_canonical(s), False), except that once `need` folded characters are
-    in hand the rest is left unfolded and the flag is True. NFKC can expand a
-    character 18-fold, so folding all of a 200,000-character string costs
-    ~140 ms; the caller keeps only `need` characters of it."""
-    if s.isascii():
-        return s, False
-    s = _INV_RE.sub("", s)
-    out, n = [], 0
-    for i in range(0, len(s), _FOLD_CHUNK):
-        out.append(unicodedata.normalize("NFKC", s[i:i + _FOLD_CHUNK]))
-        n += len(out[-1])
-        if n >= need and i + _FOLD_CHUNK < len(s):
-            return "".join(out), True
-    return "".join(out), False
-
-
 def _redact(obj, cap):
     """(kept text, text was lost) for one string."""
-    # 256-char margin past the cap: redact first, cut second, so a
-    # secret straddling the cut is matched before the truncation
-    # strands an unmatchable fragment. 256 covers every _SECRET shape.
+    # Margin past the cap: redact first, cut second, so a secret straddling
+    # the cut is matched before the truncation strands an unmatchable
+    # fragment.
     s = obj[:cap + _MARGIN]
     red = None
-    truncated = len(obj) > len(s)
-    canon, folded_short = _fold(s, cap + _MARGIN)
+    canon = _canonical(s)
     if canon != s:
-        red_c = _SECRET.sub("<redacted>", canon)
+        red_c = _scrub(canon)
         if red_c != canon:
             # A secret only visible after folding (zero-width split,
             # fullwidth homoglyph, bidi override). Store the redacted
             # canonical view — losing the original bytes is the right
             # trade for a secret; benign non-ASCII takes the raw path.
             red = red_c
-            truncated = truncated or folded_short
     if red is None:
-        red = _SECRET.sub("<redacted>", s)
+        red = _scrub(s)
+    truncated = len(obj) > len(s)
     lost = truncated or len(red) > cap
     if truncated:
         # Folding and redaction can leave the window's end inside the kept
-        # text; a token cut off there is a fragment no pattern matches.
+        # text; a credential cut off there is a fragment no pattern matches.
         red = red[:max(0, len(red) - _TAIL)]
     return red[:cap], lost
 
@@ -186,7 +186,7 @@ def handle(event_name, stdin=None):
         payload = json.load(stdin or sys.stdin)
         if not isinstance(payload, dict):
             return 0
-    except (json.JSONDecodeError, OSError, ValueError):
+    except Exception:   # noqa: BLE001 — incl. RecursionError on absurdly deep JSON
         return 0
 
     try:
