@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import store
 from . import transcript as _tr
+from .cli import _unique_prefix
 
 
 def _projects_root(pr):
@@ -23,20 +24,9 @@ def _projects_root(pr):
     return Path("~/.claude/projects").expanduser()
 
 
-def _unique_prefix(sid, all_sids):
-    """Shortest unique prefix of sid in all_sids, minimum 8 chars."""
-    min_len = min(8, len(sid))
-    for length in range(min_len, len(sid) + 1):
-        prefix = sid[:length]
-        if sum(1 for s in all_sids if s.startswith(prefix)) == 1:
-            return prefix
-    return sid
-
-
 def find_transcripts(sid, meta, projects_root=None):
     """(main_path or None, sorted list of subagent Path objects)."""
     pr = _projects_root(projects_root)
-    # main: prefer meta["transcript_path"] when the file exists
     main = None
     tp = meta.get("transcript_path")
     if tp:
@@ -47,7 +37,6 @@ def find_transcripts(sid, meta, projects_root=None):
         matches = sorted(Path(pr).glob(f"*/{sid}.jsonl"))
         if matches:
             main = matches[0]
-    # subagents: recursive glob under <slug>/<sid>/subagents/
     pattern = str(Path(pr) / "*" / sid / "subagents" / "**" / "agent-*.jsonl")
     subs = sorted(Path(p) for p in _glob.glob(pattern, recursive=True))
     return main, subs
@@ -125,7 +114,6 @@ def cmd_reprice(argv, out, projects_root=None):
             new_sub = round(sub_cost, 4)
             new_sub_tok = sub_tok
 
-        # idempotency: skip when cost, models, sub, and cost_note are all unchanged
         old_cost = meta.get("cost_usd")
         old_sub = meta.get("subagent_cost_usd")
         expected_note = "unknown model priced at sonnet tier" if unknown else None

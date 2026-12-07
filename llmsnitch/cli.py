@@ -14,6 +14,12 @@
   llmsnitch patrol [--write]  print/install the daily scan LaunchAgent
   llmsnitch ingest            sweep harness ledgers (also runs lazily
                               before list/show/check)
+  llmsnitch recap [--since Nh|Nd] [ID ...]
+                              what agents did in a window (default 12h)
+  llmsnitch rules [--since Nh|Nd] [--list]
+                              house-rule breaches (default 7d; exit 0/1/2)
+  llmsnitch reprice [--since Nd] [--dry-run]
+                              re-estimate stored costs from transcripts
   llmsnitch hook <event>      internal — invoked by Claude Code hooks
 """
 
@@ -204,6 +210,15 @@ def main(argv=None):
     if cmd == "bulletin" and argv[1:] == ["refresh"]:
         from . import bulletin
         return bulletin.refresh(out)
+    if cmd == "rules":
+        from . import rules
+        return rules.cmd_rules(argv[1:], out)
+    if cmd == "reprice":
+        from . import reprice
+        return reprice.cmd_reprice(argv[1:], out)
+    if cmd == "recap":
+        from . import recap
+        return recap.cmd_recap(argv[1:], out)
     if cmd == "patrol":
         from . import patrol
         return patrol.run("--write" in argv, out)

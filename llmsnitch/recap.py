@@ -15,18 +15,14 @@ from .cli import _cost_label, _fmt_ts, _unique_prefix
 _DEFAULT_WINDOW = 12 * 3600  # seconds
 _SINCE_RE = re.compile(r"(\d+)([hd])")
 
-# git commit at a shell command position; optional -C <path>
 _COMMIT_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+commit\b")
 
-# git push at a shell command position; group 1 captures args through separator
 _PUSH_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+push\b([^\n;&|]*)")
 
-# gh pr create at a shell command position
 _PR_RE = re.compile(r"(?:^|[;&|()\n])\s*gh\s+pr\s+create\b")
 
 _WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
-# Temp-dir prefixes to ignore for outside_writes
 _TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/folders/")
 
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -69,7 +65,6 @@ def collect(since_ts, now=None, ids=None, config_path=None):
         if not window:
             continue
 
-        # build outcome map from window events only
         outcomes = {}
         for ev in window:
             etype = ev.get("event", "")
@@ -130,7 +125,6 @@ def collect(since_ts, now=None, ids=None, config_path=None):
                     if at:
                         agents[at] = agents.get(at, 0) + 1
 
-        # outside_writes: ran/unknown write paths not under cwd and not tmp
         cwd_pfx = cwd.rstrip("/") + "/" if cwd else None
         outside = sorted(
             p for p in files_seen
@@ -209,7 +203,6 @@ def cmd_recap(argv, out, config_path=None):
                 return 2
             resolved_ids.append(sid)
 
-    # when ids given and no explicit --since, window is the whole session
     if resolved_ids is not None and not explicit_since:
         since_ts = 0
     else:
