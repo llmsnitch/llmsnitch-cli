@@ -44,7 +44,7 @@ Data flow: Claude Code hook → `cli hook <event>` → `hook.handle` → `store.
 ## Commands
 
 ```bash
-python3 tests/all.py                 # the whole suite (19 files); stdlib runner, no pytest
+python3 tests/all.py                 # the whole suite (20 files); stdlib runner, no pytest
 python3 tests/test_llmsnitch.py       # any single test file still runs standalone
 pip install -e .                       # dev install; entry point: llmsnitch
 llmsnitch setup                        # print hooks block

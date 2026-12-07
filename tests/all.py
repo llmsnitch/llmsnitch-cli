@@ -9,7 +9,7 @@ from tests import (_seams, test_click, test_depaudit,  # noqa: E402
                    test_drift_carry_forward, test_fs_coil_cli,
                    test_hook_state, test_light_gate, test_llmsnitch,
                    test_notify, test_notify_outlets, test_scan_notify,
-                   test_navigation, test_recap, test_reprice, test_rules,
+                   test_navigation, test_recap, test_rules,
                    test_scan_scope, test_scan_waivers, test_signals, test_transcript)
 
 code = 0
@@ -19,7 +19,7 @@ for mod in (test_llmsnitch, test_notify, test_scan_notify,
             test_hook_state, test_scan_scope, test_drift_carry_forward,
             test_scan_waivers, test_light_gate, test_click,
             test_transcript, test_signals, test_navigation, test_rules,
-            test_recap, test_reprice):
+            test_recap):
     print(f"== {mod.__name__} ==")
     code |= _seams.run(vars(mod))
 sys.exit(code)

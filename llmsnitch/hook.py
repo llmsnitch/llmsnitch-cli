@@ -176,7 +176,6 @@ def _finalize(sid, payload):
     meta["cwd"] = _clean(str(payload.get("cwd") or ""))
     tp = payload.get("transcript_path")
     if tp:
-        meta["transcript_path"] = _clean(str(tp))[:500]
         totals = transcript.usage_from_transcript(tp)
         if totals:
             cost, tokens, unknown = transcript.estimate_cost(totals)

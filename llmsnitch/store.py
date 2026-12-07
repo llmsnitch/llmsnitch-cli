@@ -211,9 +211,6 @@ def summarize(session_id):
     if "error_count" in meta:   # ledger sessions: errors come from meta (C4)
         errors = meta["error_count"]
     meta_cost = meta.get("cost_usd")
-    # when no live SubagentStop cost rows, fall back to backfill written by reprice
-    if subagent_cost is None:
-        subagent_cost = meta.get("subagent_cost_usd")
     if meta_cost is not None or subagent_cost is not None:
         cost_usd = (meta_cost or 0) + (subagent_cost or 0)
     else:

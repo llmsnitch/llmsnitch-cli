@@ -18,8 +18,6 @@
                               what agents did in a window (default 12h)
   llmsnitch rules [--since Nh|Nd] [--list]
                               house-rule breaches (default 7d; exit 0/1/2)
-  llmsnitch reprice [--since Nd] [--dry-run]
-                              re-estimate stored costs from transcripts
   llmsnitch hook <event>      internal — invoked by Claude Code hooks
 """
 
@@ -208,9 +206,6 @@ def main(argv=None):
     if cmd == "rules":
         from . import rules
         return rules.cmd_rules(argv[1:], out)
-    if cmd == "reprice":
-        from . import reprice
-        return reprice.cmd_reprice(argv[1:], out)
     if cmd == "recap":
         from . import recap
         return recap.cmd_recap(argv[1:], out)
