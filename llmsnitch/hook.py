@@ -7,6 +7,7 @@ agent it observes. Any failure here is swallowed by design.
 Secrets are redacted BEFORE anything touches disk.
 """
 
+import bisect
 import json
 import re
 import sys
@@ -22,18 +23,50 @@ from . import store, transcript
 # positive (redacted innocuous string), so shapes with too-generic
 # alphabets (e.g. bare 52-char base32, indistinguishable from hex hashes)
 # are intentionally not included until a safer heuristic exists.
+#
+# Cost is per branch, and a branch that does not start with a literal defeats
+# the engine's first-character skip: every branch starts with a literal, there
+# is no left boundary, and branches sharing a first character are grouped under
+# it. Tails are floors, never caps, so a longer token is redacted to its end.
 _SECRET = re.compile(
-    r"(sk-[A-Za-z0-9_-]{8,}"                    # OpenAI / Anthropic (sk-, sk-ant-*)
-    r"|gh[pousr]_[A-Za-z0-9]{10,}"              # GitHub tokens
-    r"|xox[baprs]-[A-Za-z0-9-]{10,}"            # Slack tokens
-    r"|AKIA[0-9A-Z]{16}"                        # AWS access key ids
+    r"(s(?:k-[A-Za-z0-9_-]{8,}"                 # OpenAI / Anthropic (sk-, sk-ant-*)
+    r"|k_(?:live|test|prod)_[A-Za-z0-9]{16,}"   # Stripe secret key
+    r"|b_secret_[A-Za-z0-9_-]{20,}"             # Supabase secret key
+    r"|bp_[a-z0-9]{40,}"                        # Supabase personal access token
+    r"|ha256~[A-Za-z0-9_-]{43,})"               # OpenShift OAuth token
+    r"|g(?:h[pousr]_[A-Za-z0-9]{10,}"           # GitHub tokens
+    r"|ithub_pat_[A-Za-z0-9_]{36,}"             # GitHub fine-grained PAT
+    r"|l(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_.-]{20,})"  # GitLab
+    r"|x(?:ox(?:[baprs]-[A-Za-z0-9-]{10,}"      # Slack tokens
+    r"|e(?:\.(?:xox[bp]|xapp))?-[0-9]-[A-Za-z0-9-]{10,})"  # Slack rotating (xoxe-, xoxe.xoxp-)
+    r"|app-[0-9]-[A-Za-z0-9-]{10,})"            # Slack app-level token
+    r"|A(?:KIA[0-9A-Z]{16}"                     # AWS access key ids
+    r"|(?:SIA|BIA|CCA)[0-9A-Z]{16}(?![0-9A-Z])"  # AWS temporary / bearer-token key ids
+    r"|BSK[A-Za-z0-9+/]{109,}={0,2}"            # Amazon Bedrock long-lived key
+    r"|TATT3[A-Za-z0-9_=-]{100,}"               # Atlassian API token
+    r"|ccountKey=[A-Za-z0-9+/]{40,}={0,2})"     # Azure Storage / Cosmos DB account key
+    r"|rk_(?:live|test|prod)_[A-Za-z0-9]{16,}"  # Stripe restricted key
+    r"|npm_[A-Za-z0-9]{36,}"                    # npm access token
+    r"|p(?:ypi-AgE[A-Za-z0-9_-]{50,}"           # PyPI upload token
+    r"|plx-[A-Za-z0-9]{48,}"                    # Perplexity
+    r"|scale_(?:tkn|oauth|pw)_[A-Za-z0-9=._-]{32,})"  # PlanetScale
+    r"|h(?:f_[A-Za-z0-9]{30,}"                  # Hugging Face
+    r"|v[sbr]\.[A-Za-z0-9_-]{24,}"              # HashiCorp Vault
+    r"|ooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{20,})"  # Slack webhook
+    r"|api_org_[A-Za-z0-9]{30,}"                # Hugging Face org token
+    r"|whsec_[A-Za-z0-9+/=]{24,}"               # Stripe webhook secret
+    r"|d(?:api[a-f0-9]{32,}"                    # Databricks
+    r"|o[por]_v1_[a-f0-9]{64,}"                 # DigitalOcean
+    r"|ckr_[po]at_[A-Za-z0-9_-]{20,})"          # Docker Hub PAT / OAT
+    r"|lin_api_[A-Za-z0-9]{40,}"                # Linear
+    r"|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{39,}"  # SendGrid
     r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{8,}"
     r"(?:\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?)?"  # JWS (3) / JWE (5); {} claims = e30
     r"|eyJ[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"  # JWE alg dir
     r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"       # JWT cut inside its payload
     r"|eyJ[A-Za-z0-9_-]{40,}"                         # JWT cut inside its header
     r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}"        # HTTP Authorization: Bearer
-    r"|-----BEGIN[ A-Z]*PRIVATE KEY-----"       # PEM/OpenSSH private key headers
+    r"|-----BEGIN[ A-Z]*PRIVATE KEY(?: BLOCK)?-----"  # PEM/OpenSSH/PGP private key headers
     r")"
 )
 
@@ -81,13 +114,55 @@ _FLAG = re.compile(
 # breaks between parts are bounded ({1,8}) so whitespace padding cannot make
 # the match backtrack; header-line values keep to the RFC 1421 alphabet.
 # Lives here, not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
+# A PGP key block ("PRIVATE KEY BLOCK") carries armor headers (Version:,
+# Comment:, ...) whose values hold spaces and punctuation: one bounded line,
+# never past a newline or a JSON-escaped one. They are captured (group 1) and
+# kept in the Record, so a value can never hide a command that follows it.
 _NL = r"(?:\s|\\[nr])"
 _PEM_KEY = re.compile(
-    r"-----BEGIN[ A-Z]*PRIVATE KEY-----"
+    r"-----BEGIN[ A-Z]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:" + _NL + r"{1,8}(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]*)*"
+    r"((?:" + _NL + r"{1,8}(?:Version|Comment|Hash|Charset|MessageID):[^\r\n\\]{0,100})*)"
     r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{16,})*"
     r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{1,15}(?=" + _NL + r"{0,8}-----END))?"
-    r"(?:" + _NL + r"{0,8}-----END[ A-Z]*PRIVATE KEY-----)?")
+    r"(?:" + _NL + r"{0,8}-----END[ A-Z]*PRIVATE KEY(?: BLOCK)?-----)?")
+# Hook-only shapes (plan 025 slice B), each behind a substring gate in _scrub.
+# Not in _SECRET: scan.py would raise a finding on a public web key, a quoted
+# header example, or a certificate-adjacent value that is no secret at rest.
+_AIZA = re.compile(r"AIza[A-Za-z0-9_-]{35,}")                  # Google API key
+_BASIC = re.compile(r"(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/]{8,}={0,2}",
+                    re.IGNORECASE)                             # HTTP Basic credentials
+_ATLAS = re.compile(r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}")  # Terraform Cloud token
+# kubeconfig client-key-data: base64 of "-----BEGIN [RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP ]PRIVATE KEY"
+# (the certificate header is not in the list); a wrapped value continues on
+# following lines of 16+ base64 characters.
+_KUBE_KEY = re.compile(
+    r"LS0tLS1CRUdJTi(?:BQUklWQVRF|BSU0EgUFJJ|BFQyBQUklW|BEU0EgUFJJ|BPUEVOU1NI"
+    r"|BFTkNSWVBU|BQR1AgUFJJ)[A-Za-z0-9+/=]*"
+    r"(?:(?:\r?\n|\\(?:r\\)?n|\\\r?\n)[ \t]{0,40}[A-Za-z0-9+/=]{16,})*")
+# curl's user:password (-u, a cluster ending in u such as -sSu, -U, --user,
+# --proxy-user) and --oauth2-bearer value. Only a flag within _CURL_REACH
+# characters of a "curl" in the same command counts: `docker run -u 1000:1000`
+# is the same shape. A capital U inside a cluster is no user flag (-XPUT).
+# Found by the flag, not by "curl", so repeated "curl" text costs one pass.
+_CURL_FLAG = re.compile(
+    r"(?<=\s)-(?:[A-Za-z]*u[ \t=]*|U[ \t=]+|-user[ \t=]+|-proxy-user[ \t=]+|-oauth2-bearer[ \t=]+)"
+    r"""("[^"\n]+"|'[^'\n]+'|[^\s"']+)""")
+_CURL_REACH = 4000
+# "curl" as a word: "curlExit" or "mycurl" does not open a curl command.
+_CURL_WORD = re.compile(r"(?<![A-Za-z0-9_])curl(?![A-Za-z0-9_])")
+# One shell command from a "curl": up to the first ;, |, && or "& " or unescaped
+# newline that is outside quotes. A ; | or & inside a quoted header or body
+# (Content-Type: a/b; charset=x) or a URL query (?a=1&b=2) does not end it; an
+# unterminated quote runs to the end, so a cut command is still redacted.
+_CMD_CHUNK = re.compile(
+    r"""(?:\\"(?:(?!\\").)*\\"|\\[\s\S]|'[^']*(?:'|\Z)|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)"""
+    r"""|[^'"|;&\\\n]|&(?=[^&\s]))*""", re.S)
+# Azure SAS: the signature is the secret; sv=<date> marks the URL as one.
+_SAS_VERSION = re.compile(r"sv=20\d\d-\d\d-\d\d")
+_SAS_SIG = re.compile(r"([?&]sig=)[A-Za-z0-9%+/_-]{30,}")
+# Docker config.json "auth": base64 of user:password (also inside a JSON string).
+_DOCKER_AUTH = re.compile(r'(\\?"auth\\?"[ \t]*:[ \t]*\\?")[A-Za-z0-9+/]{12,}={0,2}')
 # A credential opener whose quoted value is still open at the end of the
 # scanned text: the window ended inside the value (plan 021 rev 13).
 _OPEN_VALUE = re.compile(
@@ -95,7 +170,7 @@ _OPEN_VALUE = re.compile(
     r"|--[A-Za-z0-9_-]{0,30}?(?:" + _CRED_NAMES + r")[ \t]+)\\?\Z",
     re.IGNORECASE)
 # A dict key that names a credential: its string value is redacted whole.
-_CRED_KEY = re.compile(r"(?:" + _CRED_NAMES + r")\Z", re.IGNORECASE)
+_CRED_KEY = re.compile(r"(?:" + _CRED_NAMES + r"|authorization)\Z", re.IGNORECASE)
 # US SSN: not area 000, 666 or 9xx; not group 00; not serial 0000.
 _SSN = re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])")
 # Substrings a text must hold for _ASSIGN / _FLAG to match: a C-speed
@@ -105,14 +180,58 @@ _DIGIT_DASH = re.compile(r"\d-")
 _SPACE = re.compile(r"\s")
 
 
+def _redact_pem(m):
+    return "<redacted>" + m.group(1)
+
+
+def _redact_curl(s):
+    """s with the value of each curl credential flag redacted."""
+    out, last = [], 0
+    start = end = -1            # the command last measured: s[start:end]
+    words = [w.start() for w in _CURL_WORD.finditer(s)]
+    if not words:
+        return s
+    for m in _CURL_FLAG.finditer(s):
+        k = bisect.bisect_left(words, m.start()) - 1     # the last "curl" before the flag
+        if k < 0 or words[k] < m.start() - _CURL_REACH:
+            continue
+        i = words[k]
+        if not start <= i <= end:
+            start, end = i, _CMD_CHUNK.match(s, i).end()
+        if m.start() <= end:
+            out.append(s[last:m.start(1)])
+            out.append("<redacted>")
+            last = m.end()
+    if not out:
+        return s
+    out.append(s[last:])
+    return "".join(out)
+
+
 def _scrub(s):
     """_SECRET plus the shapes above: every kept character passes through it."""
     if "-----BEGIN" in s:
-        s = _PEM_KEY.sub("<redacted>", s)
+        s = _PEM_KEY.sub(_redact_pem, s)
     s = _SECRET.sub("<redacted>", s)
+    # Gates are C-speed substring tests. low is taken once, before the subs
+    # below: they only remove text, so a gate that fires on it is never wrong.
+    low = s.lower()
+    if "AIza" in s:
+        s = _AIZA.sub("<redacted>", s)
+    if "basic" in low:
+        s = _BASIC.sub(r"\1<redacted>", s)
+    if ".atlasv1." in s:
+        s = _ATLAS.sub("<redacted>", s)
+    if "LS0tLS1CRUdJTi" in s:
+        s = _KUBE_KEY.sub("<redacted>", s)
+    if "curl" in s:
+        s = _redact_curl(s)
+    if "sig=" in s and _SAS_VERSION.search(s):
+        s = _SAS_SIG.sub(r"\1<redacted>", s)
+    if 'auth"' in s or 'auth\\"' in s:
+        s = _DOCKER_AUTH.sub(r"\1<redacted>", s)
     if "://" in s and "@" in s:
         s = _URL_CRED.sub("<redacted>", s)
-    low = s.lower()
     if any(h in low for h in _CRED_HINTS):
         if "=" in s or ":" in s:
             s = _ASSIGN.sub(r"\1<redacted>", s)

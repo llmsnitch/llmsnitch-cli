@@ -1356,6 +1356,79 @@ def test_scan_flags_a_jwt_in_agent_config():
     _with_tmp_store(body)
 
 
+def _scan_rule_ids(t, name, text):
+    """Rule ids of the findings from scanning one settings file holding text."""
+    from llmsnitch import scan
+    root = t / name
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text(text)
+    scans = t / "scans"
+    before = set(scans.iterdir()) if scans.is_dir() else set()
+    scan.cmd_scan([str(root)], io.StringIO())
+    (new,) = set(scans.iterdir()) - before
+    nd = new / "findings.ndjson"
+    return {json.loads(x).get("rule_id") for x in nd.read_text().splitlines()}, nd.read_text()
+
+
+def test_scan_flags_a_vendor_token_in_agent_config():
+    """A prefixed vendor token sitting in a settings file is a secret_shape
+    finding (via hook._SECRET), and none of its body reaches the findings."""
+    import hashlib
+
+    def chars(tag, n, alphabet):
+        out = b"".join(hashlib.sha256(f"{tag}:{i}".encode()).digest() for i in range(n // 32 + 1))
+        return "".join(alphabet[b % len(alphabet)] for b in out)[:n]
+    alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    shapes = {
+        "github-pat": "github_pat_" + chars("a", 82, alnum + "_"),
+        "gitlab": "glpat-" + chars("b", 26, alnum + "-_"),
+        "stripe": "sk_test_" + chars("c", 24, alnum),
+        "aws-sts": "ASIA" + chars("d", 16, alnum.upper()[:26] + "0123456789"),
+        "npm": "npm_" + chars("e", 36, alnum),
+        "pypi": "pypi-AgEIcHlwaS5vcmc" + chars("f", 100, alnum + "-_"),
+        "hf": "hf_" + chars("g", 34, alnum),
+        "slack-app": "xapp-1-" + chars("h", 36, alnum + "-"),
+        "sendgrid": "SG." + chars("i", 22, alnum) + "." + chars("j", 43, alnum),
+        "vault": "hvs." + chars("k", 90, alnum + "-_"),
+        "supabase": "sbp_" + chars("l", 40, alnum[26:52] + "0123456789"),
+        "azure-key": "AccountKey=" + chars("m", 86, alnum) + "==",
+        "pgp": "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    }
+
+    def body(t):
+        for name, tok in shapes.items():
+            ids, raw = _scan_rule_ids(t, name, json.dumps({"env": {"SERVICE_AUTH": tok}}))
+            assert "secret_shape" in ids, (name, ids)
+            body_text = tok[8:]
+            for i in range(0, len(body_text) - 7, 8):
+                assert body_text[i:i + 8] not in raw, (name, "re-leaked into findings")
+    _with_tmp_store(body)
+
+
+def test_hook_only_shapes_are_not_scan_findings():
+    """The hook redacts these before disk, but at rest they are quoted
+    examples or metadata, not a secret_shape finding. (Google AIza keys are
+    not here: scanrules.SECRET_EXTRA flags them at rest since before slice B.)"""
+    import base64
+    pem_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\n" + b"M" * 200).decode()
+    shapes = {
+        "basic-header": "curl -H 'Authorization: Basic " + "dXNlcjpwYXNzd29yZDEyMzQ1Ng" + "==' https://x.example.test",
+        "terraform": "A" * 14 + ".atlasv1." + "b" * 66,
+        "kubeconfig-key": pem_b64,
+        "curl-user": "curl -u svc:hunter2hunter2 https://x.example.test",
+        "azure-sas": "https://a.blob.core.windows.net/c?sv=2022-11-02&sp=r&sig=" + "Zz9" * 15,
+        "docker-auth": '{"auths": {"ghcr.io": {"auth": "' + "c3ZjOmh1bnRlcjJodW50ZXIy" + '"}}}',
+    }
+
+    def body(t):
+        from llmsnitch import hook
+        for name, text in shapes.items():
+            ids, _ = _scan_rule_ids(t, name, json.dumps({"env": {"NOTE": text}}))
+            assert "secret_shape" not in ids, (name, ids)
+            assert "<redacted>" in hook._clean(text), name   # the hook still redacts it
+    _with_tmp_store(body)
+
+
 def test_patrol_write_default_path_and_launchctl():
     """--write with no seam path takes the default branch: HOME-anchored
     plist + log dir, bootout then bootstrap; bootstrap rc!=0 exits 2."""

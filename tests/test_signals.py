@@ -1229,6 +1229,315 @@ def test_jwt_lookalikes_are_kept():
     assert hook.clean_input({"c": mixed + " | " + jwt})[0]["c"] == mixed + " | <redacted>"
 
 
+# ── Current vendor token shapes are redacted (plan 025 slice B) ────────────────
+
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+_HEX = "0123456789abcdef"
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+_LOWER = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _chars(tag, n, alphabet=_ALNUM):
+    """n deterministic characters of alphabet: a token body built at runtime."""
+    import hashlib
+    out, i = [], 0
+    while len(out) < n:
+        out.extend(alphabet[b % len(alphabet)]
+                   for b in hashlib.sha256(f"{tag}:{i}".encode()).digest())
+        i += 1
+    return "".join(out[:n])
+
+
+def _vendor_cases():
+    """(name, text, expected stored text, secrets): a Bash command holding one
+    token built from pieces. No secret may leave an 8-character run on disk."""
+    cases = []
+    ctx = "echo seen {} done"
+
+    def whole(name, tok, body=None):
+        cases.append((name, ctx.format(tok), ctx.format("<redacted>"), [body or tok]))
+
+    def part(name, text, expected, *secrets):
+        cases.append((name, text, expected, list(secrets)))
+
+    b64 = _ALNUM + "+/"
+    b64u = _ALNUM + "_-"
+    whole("github-pat", "github_pat_" + _chars("ghpat", 82, _ALNUM + "_"))
+    for t in ("pat", "oas", "dt", "rt", "rtr", "cbt", "ptt", "ft", "imt", "agent", "wt", "soat", "ffct"):
+        whole("gitlab-" + t, f"gl{t}-" + _chars("gl" + t, 26, _ALNUM + "_.-"))
+    for p in ("sk_live_", "sk_test_", "sk_prod_", "rk_live_", "rk_test_", "rk_prod_"):
+        whole("stripe-" + p, p + _chars(p, 24))
+    whole("stripe-webhook", "whsec_" + _chars("whsec", 32, b64))
+    for p in ("ASIA", "ABIA", "ACCA"):
+        whole("aws-" + p, p + _chars(p, 16, _UPPER))
+    whole("bedrock", "ABSK" + _chars("absk", 120, b64) + "==")
+    whole("npm", "npm_" + _chars("npm", 36))
+    whole("pypi", "pypi-AgEIcHlwaS5vcmc" + _chars("pypi", 120, b64u))
+    whole("hf", "hf_" + _chars("hf", 34))
+    whole("hf-org", "api_org_" + _chars("hforg", 34))
+    whole("slack-app", "xapp-1-" + _chars("xapp", 36, _ALNUM + "-"))
+    for inner in ("xoxb", "xoxp", "xapp"):
+        whole("slack-rotating-" + inner, f"xoxe.{inner}-1-" + _chars("xoxe" + inner, 40, _ALNUM + "-"))
+    whole("slack-refresh", "xoxe-1-" + _chars("xoxe", 40, _ALNUM + "-"))
+    for kind in ("services", "workflows", "triggers"):
+        path = "T" + _chars(kind, 8) + "/B" + _chars(kind + "b", 8) + "/" + _chars(kind + "c", 24)
+        part("slack-webhook-" + kind, f"curl -d x https://hooks.slack.com/{kind}/{path}",
+             "curl -d x https://<redacted>", path)
+    whole("sendgrid", "SG." + _chars("sg1", 22, b64u) + "." + _chars("sg2", 43, b64u))
+    for p in ("dop", "doo", "dor"):
+        whole("digitalocean-" + p, p + "_v1_" + _chars(p, 64, _HEX))
+    whole("docker-pat", "dckr_pat_" + _chars("dpat", 27, b64u))
+    whole("docker-oat", "dckr_oat_" + _chars("doat", 32, b64u))
+    whole("linear", "lin_api_" + _chars("lin", 40))
+    whole("databricks", "dapi" + _chars("dapi", 32, _HEX))
+    whole("atlassian", "ATATT3" + _chars("atatt", 186, _ALNUM + "_=-"))
+    for p in ("hvs", "hvb", "hvr"):
+        whole("vault-" + p, p + "." + _chars(p, 90, b64u))
+    whole("supabase-pat", "sbp_" + _chars("sbp", 40, _LOWER))
+    whole("supabase-secret", "sb_secret_" + _chars("sbs", 30, b64u))
+    whole("perplexity", "pplx-" + _chars("pplx", 48))
+    whole("azure-storage", "AccountKey=" + _chars("acct", 86, b64) + "==")
+    whole("cosmos", "AccountKey=" + _chars("cosmos", 86, b64) + "==")
+    whole("openshift", "sha256~" + _chars("shift", 43, b64u))
+    for p in ("tkn", "oauth", "pw"):
+        whole("planetscale-" + p, f"pscale_{p}_" + _chars("ps" + p, 36, _ALNUM + "=._-"))
+    # a GitHub App installation token is ghs_<app id>_<JWT>: no JWT segment survives
+    jwt = ".".join(_jwt_segments()["rs256"])
+    cases.append(("ghs-stateless", ctx.format("ghs_123456_" + jwt),
+                  ctx.format("ghs_123456_<redacted>"), [jwt]))
+    cases.append(("ghs-long-app-id", ctx.format("ghs_1234567890_" + jwt),
+                  ctx.format("<redacted>_<redacted>"), [jwt]))
+    # hook-only shapes
+    whole("google-api-key", "AIza" + _chars("aiza", 35, b64u))
+    basic = _chars("basic", 28, b64)
+    part("basic-header", f"curl -H 'Authorization: Basic {basic}==' https://api.example.test/x",
+         "curl -H 'Authorization: Basic <redacted>' https://api.example.test/x", basic)
+    part("basic-lowercase", f"authorization: basic {basic}", "authorization: basic <redacted>", basic)
+    part("basic-json", json.dumps({"headers": {"Authorization": f"Basic {basic}"}}),
+         json.dumps({"headers": {"Authorization": "Basic <redacted>"}}), basic)
+    # admin:admin is 15 base64 characters and one "="
+    part("basic-short", "Authorization: Basic YWRtaW46YWRtaW4=", "Authorization: Basic <redacted>",
+         "YWRtaW46YWRtaW4")
+    whole("terraform-cloud", _chars("tf14", 14) + ".atlasv1." + _chars("tf64", 66, b64u))
+    import base64
+    pem = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(
+        _chars(f"kube{i}", 64, b64) for i in range(6)) + "\n-----END RSA PRIVATE KEY-----\n"
+    kube = base64.b64encode(pem.encode()).decode()
+    part("kubeconfig-key", f"    client-key-data: {kube}\n  name: dev",
+         "    client-key-data: <redacted>\n  name: dev", kube)
+    # a wrapped value (base64 -w 76): a last line under 16 characters is only the
+    # tail of the END line, never key body, and is left in place
+    lines = [kube[i:i + 76] for i in range(0, len(kube), 76)]
+    tail = "\n" + lines[-1] if len(lines[-1]) < 16 else ""
+    part("kubeconfig-key-wrapped", "echo " + "\n".join(lines) + "\nkubectl get pods",
+         "echo <redacted>" + tail + "\nkubectl get pods", kube[:-40])
+    for kind in ("PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY",
+                 "DSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        k = base64.b64encode(f"-----BEGIN {kind}-----\n{_chars(kind, 120)}\n".encode()).decode()
+        whole("kubeconfig-" + kind.lower().replace(" ", "-"), k)
+    pw = _chars("curlpw", 20)
+    for name, cmd, red in (
+            ("curl-u", f"curl -sS -u svc-deploy:{pw} https://api.example.test/v1", "curl -sS -u <redacted> https://api.example.test/v1"),
+            ("curl-user", f"curl --user svc-deploy:{pw} https://api.example.test", "curl --user <redacted> https://api.example.test"),
+            ("curl-proxy-user", f"curl -x p:80 --proxy-user svc:{pw} https://a.example.test", "curl -x p:80 --proxy-user <redacted> https://a.example.test"),
+            ("curl-quoted", f"curl -u 'svc deploy:{pw}' https://a.example.test", "curl -u <redacted> https://a.example.test"),
+            ("curl-cluster", f"curl -sSLu svc:{pw} https://a.example.test", "curl -sSLu <redacted> https://a.example.test"),
+            ("curl-glued", f"curl -usvc:{pw} https://a.example.test", "curl -u<redacted> https://a.example.test"),
+            ("curl-continued", f"curl -sS \\\n  -X POST \\\n  -u svc:{pw} \\\n  https://a.example.test", "curl -sS \\\n  -X POST \\\n  -u <redacted> \\\n  https://a.example.test"),
+            ("curl-bearer", f"curl --oauth2-bearer {pw} https://a.example.test", "curl --oauth2-bearer <redacted> https://a.example.test"),
+            ("curl-proxy-U", f"curl -x p:80 -U svc:{pw} https://a.example.test", "curl -x p:80 -U <redacted> https://a.example.test"),
+            ("curl-far-flag", "curl -H 'X-Trace: " + "t" * 300 + f"' -u svc:{pw} https://a.example.test",
+             "curl -H 'X-Trace: " + "t" * 300 + "' -u <redacted> https://a.example.test")):
+        part(name, cmd, red, pw)
+    sig = _chars("sas", 43, b64).replace("+", "%2B").replace("/", "%2F") + "%3D"
+    sas = "https://acct.blob.core.windows.net/c/f.txt?sv=2022-11-02&ss=b&srt=sco&sp=r&se=2027-01-01T00:00:00Z&sig="
+    part("azure-sas", f"curl -O '{sas}{sig}'", f"curl -O '{sas}<redacted>'", sig)
+    part("azure-sas-sig-first", f"echo 'https://a.example.test/c?sig={sig}&sv=2022-11-02&sp=r'",
+         "echo 'https://a.example.test/c?sig=<redacted>&sv=2022-11-02&sp=r'", sig)
+    auth = base64.b64encode(("svc:" + _chars("dauth", 30)).encode()).decode()
+    cfg = '{"auths": {"ghcr.io": {"auth": "%s"}}}'
+    part("docker-config", "echo '" + cfg % auth + "' > ~/.docker/config.json",
+         "echo '" + cfg % "<redacted>" + "' > ~/.docker/config.json", auth)
+    esc = json.dumps(cfg % auth)
+    part("docker-config-escaped", "payload = " + esc, "payload = " + json.dumps(cfg % "<redacted>"), auth)
+    return cases
+
+
+def test_vendor_tokens_are_redacted():
+    cases = _vendor_cases()
+    assert len({c[0] for c in cases}) == len(cases) and len(cases) >= 80
+
+    def body(t):
+        for name, text, expected, secrets in cases:
+            hook.handle("PreToolUse", _payload("PreToolUse", sid=name, tool_name="Bash",
+                                               tool_input={"command": text}))
+            raw = (t / "sessions" / name / "events.ndjson").read_text()
+            stored = json.loads(raw.splitlines()[0])["input"]["command"]
+            assert stored == expected, (name, stored)
+            for secret in secrets:
+                for i in range(len(secret) - 7):
+                    assert secret[i:i + 8] not in raw, (name, i)
+    _with_tmp_store(body)
+
+
+def test_pgp_private_key_block_is_redacted():
+    body = "\n".join(_chars(f"pgp{i}", 64, _ALNUM + "+/") for i in range(8))
+    crc = "=" + _chars("crc", 4)
+    block = f"{body}\n{crc}\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    heads = {
+        "bare": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n",
+        "version": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2.0.22 (GNU/Linux)\n\n",
+        "openpgpjs": "-----BEGIN PGP PRIVATE KEY BLOCK-----\r\nVersion: OpenPGP.js v4.10.10\r\n"
+                     "Comment: https://openpgpjs.org\r\n\r\n",
+    }
+    for name, head in heads.items():
+        # the armor headers stay in the Record: they are metadata, and a value
+        # there must never hide a command (checked below)
+        armor = head.split("-----", 2)[2].rstrip("\r\n")
+        text = "gpg --import <<EOF\n" + head + block + "EOF\nafter"
+        stored = hook.clean_input({"c": text})[0]["c"]
+        assert stored == "gpg --import <<EOF\n<redacted>" + armor + "\nEOF\nafter", (name, stored)
+        escaped = json.dumps({"pem": head + block, "mail": "a@b.c"})
+        stored = hook.clean_input({"c": escaped})[0]["c"]
+        assert body[:32] not in stored and "END PGP" not in stored and "a@b.c" in stored, (name, stored)
+    push = "git " + "push " + "--" + "force" + " origin main"
+    for text in ("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; " + push,
+                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x; " + push,
+                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: " + push + "\n\n" + body,
+                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + "Version: v\n" * 30 + push):
+        assert push in hook.clean_input({"c": text})[0]["c"], text[:80]
+    public = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + body + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    assert hook.clean_input({"c": public})[0]["c"] == public
+
+
+def test_vendor_token_near_misses_are_kept():
+    import base64
+    cert = base64.b64encode(("-----BEGIN CERTIFICATE-----\n" + _chars("cert", 400, _ALNUM + "+/")).encode()).decode()
+    keep = [
+        "pk_live_" + "x" * 24, "pk_test_" + "x" * 24, "sb_publishable_" + "x" * 30,
+        "npm_config_cache=/tmp/x npm_package_name=demo", "hf_hub_download(repo_id)",
+        "github_pat_token", "dapi" + "a" * 31, "SG.short", "ASIAN" + "A" * 16, "glpat-short",
+        "hvs.short", "AIzaShort", "sbp_" + "a" * 39, "sk_live_short", "xapp-1-x", "pscale_tkn_short",
+        "sha256:" + _chars("digest", 64, _HEX), _chars("md5", 32, _HEX),
+        "Authorization: Basic", "Authorization: Basic auth", 'headers = {"auth": "basic"}',
+        '{"auth": "oauth2", "authors": "x"}', "docker run -u 1000:1000 img",
+        "curl -sS https://x.example.test | docker run -u 1000:1000 img",
+        "curl -sS https://x.example.test && docker run -u 1000:1000 img",
+        "curl --url https://x.example.test --upload-file f",
+        "curl -XPUT https://x.example.test -d y", "curl -X PUT https://x.example.test",
+        "curl -sS https://x.example.test\ndocker run -u 1000:1000 img",
+        "curl --user-agent demo https://x.example.test",
+        "https://acct.blob.core.windows.net/c?sv=2022-11-02&sp=r", "https://x.example.test/?sig=abc",
+        "client-certificate-data: " + cert, "1.2.3 and a.b.c and 10.20.30-rc1",
+        "AccountKey=short", "hooks.slack.com/docs", "x.atlasv1.y",
+    ]
+    changed = [k for k in keep if hook.clean_input({"c": k})[0]["c"] != k]
+    assert changed == [], changed
+    # control: the same checks do redact a real shape
+    assert hook.clean_input({"c": "a sk_live_" + "x" * 24})[0]["c"] == "a <redacted>"
+
+
+def test_curl_password_survives_quoted_breaks_and_distance():
+    """A ; | & inside a quote or URL, a flag far from "curl", a flag opening a
+    continuation line and a tab after the flag do not hide the password."""
+    pw = _chars("curlpw2", 20)
+    url = "https://x.example.test"
+    cases = [
+        f"curl 'https://x.example.test/a?p=1&q=2' -u admin:{pw}",
+        f"curl https://x.example.test/a?p=1&q=2 -u admin:{pw}",
+        f"curl -H 'Content-Type: application/json; charset=utf-8' -u admin:{pw} {url}",
+        f"curl -d 'a|b' -u admin:{pw} {url}",
+        "curl -X POST -d '{\"a\":\"x;y\"}' -u admin:" + pw + f" {url}",
+        f"curl --data-urlencode 'q=a&b' -u admin:{pw} {url}",
+        f"curl -H 'Referer: https://a.example.test/?x=1&y=2' -u admin:{pw} {url}",
+        "curl -d '" + "d" * 600 + f"' -u admin:{pw} {url}",
+        "curl https://x.example.test/" + "p" * 520 + f" -u admin:{pw}",
+        f"curl x \\\n-u admin:{pw}",
+        f"curl x -u\tadmin:{pw}",
+    ]
+    for text in cases:
+        stored = hook.clean_input({"command": text})[0]["command"]
+        for i in range(len(pw) - 7):
+            assert pw[i:i + 8] not in stored, (text[:60], stored[:80])
+        assert "<redacted>" in stored, text[:60]
+
+
+def test_curl_flag_needs_a_curl_word_in_the_same_command():
+    keep = [
+        "echo curlExit=$? date -u 2024:01",
+        "mycurl --config x env -u PATH:x",
+        "curl -sS https://x.example.test | docker run -u 1000:1000 img",
+        "curl 'https://x.example.test/a?p=1' && docker run -u 1000:1000 img",
+        "curl -sS https://x.example.test; docker run -u 1000:1000 img",
+    ]
+    changed = [k for k in keep if hook.clean_input({"c": k})[0]["c"] != k]
+    assert changed == [], changed
+
+
+def test_curl_command_chunk_is_linear_on_adversarial_input():
+    import time
+    unit = ["curl -u " * 130000, "curl '" * 170000, "curl \"" * 170000, "curl \\\"" * 130000,
+            "curl " + "'a&" * 340000, "curl " + "\\" * 1000000, "curl x " + "-u " * 340000 + "'",
+            "curl " + "&a" * 500000, "curl " + "\"\\" * 500000]
+    for text in unit:
+        text = text[:1000000]
+        t0 = time.process_time()
+        hook._scrub(text)       # clean_input caps a string first; the scrub itself must be linear
+        took = time.process_time() - t0
+        assert took < 5.0, (text[:12], took)
+
+
+def test_authorization_key_in_a_structured_input_is_redacted_whole():
+    basic = _chars("basickey", 28, _ALNUM + "+/")
+    tok = "ghp_" + _chars("ghpkey", 36)
+    for key in ("Authorization", "authorization", "Proxy-Authorization"):
+        for value in ("Basic " + basic + "==", "token " + tok):
+            nested = {"url": "https://x.example.test", "headers": {key: value}}
+            top = {key: value}
+            deep = {"options": {"headers": {key: value}}}
+            for obj in (nested, top, deep):
+                stored = json.dumps(hook.clean_input(obj)[0])
+                assert basic not in stored and tok not in stored, (key, stored)
+                assert "<redacted>" in stored, (key, stored)
+    plain = {"headers": {"Accept": "application/json", "X-Author": "me"}}
+    assert hook.clean_input(plain)[0] == plain
+
+
+def test_kubeconfig_key_wrapped_forms_are_redacted_to_the_end():
+    import base64
+    pem = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(
+        _chars(f"kw{i}", 64, _ALNUM + "+/") for i in range(12)) + "\n-----END RSA PRIVATE KEY-----\n"
+    kube = base64.b64encode(pem.encode()).decode()
+    lines = [kube[i:i + 76] for i in range(0, len(kube), 76)]
+    forms = {
+        "indented": "tls.key: |\n" + "\n".join("    " + x for x in lines),
+        "json-n": "\\n".join(lines),
+        "json-rn": "\\r\\n".join(lines),
+        "folded": "key: \"" + "\\\n  ".join(lines) + "\"",
+        "crlf": "\r\n".join(lines),
+    }
+    for name, text in forms.items():
+        stored = hook.clean_input({"c": text})[0]["c"]
+        assert "<redacted>" in stored, name
+        for part in lines[:-1]:
+            assert part[:16] not in stored, (name, part[:16])
+        assert lines[-2][-16:] not in stored, name
+
+
+def test_hook_only_shapes_stay_inside_the_hook_budget():
+    # each gate opened on every string, then the shape's own worst input
+    units = ["curl -u " * 400, "curl " + "-sS " * 800, "authorization: basic " * 200,
+             ".atlasv1." * 400, "A" * 4000 + ".atlasv1.", "LS0tLS1CRUdJTi" * 300,
+             "sv=2022-01-01&sig=" * 200, '"auth": "' * 300, 'auth\\"' * 600,
+             "AIza" * 800, "curl " + "\\\n" * 1500, "curl " + "a" * 5000]
+    strings = [[u[:4096]] * 50 for u in units for _ in range(2)]   # ~2,400 strings
+
+    def body(t):
+        took = _median_cpu("hookonly", strings)
+        assert took < 1.0, took
+    _with_tmp_store(body)
+
+
 if __name__ == "__main__":
     from tests._seams import run
     sys.exit(run(globals()))
