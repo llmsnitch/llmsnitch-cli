@@ -227,5 +227,49 @@ def test_only_installed_plugin_version_walked():
             assert str(bare / "h.sh") in found, found
         _as_home(t, inner)
 
+def test_marketplace_walk_gated_to_installed():
+    """T1102: in a marketplace clone only installed plugins' local source
+    dirs are walked (plus .claude-plugin/); an installed './' source walks
+    the whole clone, an uninstalled one doesn't; remote sources add
+    nothing; a clone without marketplace.json stays fully walked."""
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        (t / "empty").mkdir()
+        mkts = t / ".claude" / "plugins" / "marketplaces"
+
+        def skill(*parts):
+            d = mkts.joinpath(*parts) / "skills" / "s"
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text("---\nname: s\n---\nhi\n")
+            return d / "SKILL.md"
+
+        def manifest(clone, plugs):
+            d = mkts / clone / ".claude-plugin"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "marketplace.json").write_text(
+                json.dumps({"name": clone, "plugins": plugs}))
+        ins = skill("A", "plugins", "x")
+        outs = skill("A", "plugins", "y")
+        whole = skill("B")
+        cold = skill("B2")
+        raw = skill("C", "plugins", "q")
+        manifest("A", [{"name": "x", "source": "./plugins/x"},
+                       {"name": "y", "source": "./plugins/y"},
+                       {"name": "z", "source": {"source": "github"}},
+                       {"name": "esc", "source": "../../../"}])
+        manifest("B", [{"name": "b", "source": "./"}])
+        manifest("B2", [{"name": "c", "source": "./"}])
+        (t / ".claude" / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"x@A": [], "b@B": [], "esc@A": []}}))
+
+        def inner():
+            os.chdir(t / "empty")
+            found = {str(p) for p, _, _ in scan.discover()[0]}
+            assert str(ins) in found and str(outs) not in found, found
+            assert str(whole) in found and str(cold) not in found, found
+            assert str(raw) in found, found
+        _as_home(t, inner)
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

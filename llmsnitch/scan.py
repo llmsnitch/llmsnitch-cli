@@ -127,20 +127,57 @@ def _walk(root, budget):
             yield Path(dirpath) / fn
 
 
+def _marketplace_roots(t, keys):
+    """Marketplace walk roots (T1102): a clone's uninstalled plugins are
+    dead code, like the stale cache versions T705 dropped — walk the
+    .claude-plugin/ manifest dir plus installed plugins' local source
+    dirs. Install signal is the `<plugin>@<marketplace>` manifest keys
+    (installPath never points into marketplaces/). Remote sources have no
+    local dir. Missing/unreadable marketplace.json or installed manifest
+    (keys is None) → the whole clone: coverage fail-open, never a skip."""
+    roots = []
+    for clone in sorted(t.glob("plugins/marketplaces/*")):
+        try:
+            plugs = json.loads((clone / ".claude-plugin" /
+                                "marketplace.json").read_text())["plugins"]
+            if keys is None or not isinstance(plugs, list):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            roots.append(clone)
+            continue
+        subs, whole = [clone / ".claude-plugin"], False
+        for p in plugs:
+            if (not isinstance(p, dict)
+                    or "%s@%s" % (p.get("name"), clone.name) not in keys):
+                continue
+            src = p.get("source")
+            if not isinstance(src, str):
+                continue
+            d = Path(os.path.normpath(str(clone / src)))
+            if d == clone:
+                whole = True
+            elif str(d).startswith(str(clone) + os.sep) and d.is_dir():
+                subs.append(d)          # normpath'd: ../ escapes rejected
+        roots += [clone] if whole else subs
+    return roots
+
+
 def _plugin_roots(t):
-    """Plugin walk roots under one territory (D10, amended by T705): every
-    marketplace clone first (one per marketplace, artifact-dense); per
-    cached plugin only the version the harness loads — installPath in
-    plugins/installed_plugins.json, newest mtime when the manifest is
-    silent — because stale versions are dead code and ~40% of the walk;
-    then bare plugins/<name>/ layouts. Unreadable manifest → mtime rule."""
-    roots = sorted(t.glob("plugins/marketplaces/*"))
+    """Plugin walk roots under one territory (D10, amended by T705/T1102):
+    per marketplace clone the installed plugins' source dirs (see
+    _marketplace_roots); per cached plugin only the version the harness
+    loads — installPath in plugins/installed_plugins.json, newest mtime
+    when the manifest is silent — because stale versions are dead code and
+    ~40% of the walk; then bare plugins/<name>/ layouts."""
     try:
         m = json.loads((t / "plugins" / "installed_plugins.json").read_text())
-        installed = {e.get("installPath") for v in (m.get("plugins") or {}).values()
+        plugmap = m.get("plugins") or {}
+        installed = {e.get("installPath") for v in plugmap.values()
                      for e in (v or []) if isinstance(e, dict)}
+        keys = set(plugmap)
     except (OSError, ValueError, AttributeError):
-        installed = set()
+        installed, keys = set(), None
+    roots = _marketplace_roots(t, keys)
     for plug in sorted(t.glob("plugins/cache/*/*")):
         try:
             vers = sorted(v for v in plug.iterdir()
