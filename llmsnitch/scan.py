@@ -857,6 +857,20 @@ def _route_to_notifier(findings):
 
 # -- emitters ----------------------------------------------------------------
 
+def _drift_group(art):
+    """Display-group label for a drift row under a plugin root, else None
+    (T1103/D06: the decision is per plugin — trust this update? — not per
+    file). Bare plugins/<name>/ layouts stay ungrouped (map fog)."""
+    slot = _cache_slot(art)
+    if slot:
+        return "plugin %s %s" % slot[:2]
+    parts = art.split("/")
+    for i in range(len(parts) - 2):
+        if parts[i] == "plugins" and parts[i + 1] == "marketplaces":
+            return "marketplace " + parts[i + 2]
+    return None
+
+
 def to_text(meta, findings):
     real = [f for f in findings if not f.get("resolved")]
     lines = [f"scan {meta['scan_id']}: {meta['files_scanned']} files, "
@@ -869,16 +883,39 @@ def to_text(meta, findings):
         lines.append("[OK] no findings")
     else:
         # Criticals first, then highs/mediums; counts close the block.
+        # Drift under a plugin root rolls up to one line per root; the
+        # per-file rows stay in findings.ndjson and --json (T1103).
+        rows, groups = [], {}
         for f in sorted(real, key=lambda f:
                         -_SEVERITY_RANK.get(f["severity"], 0)):
-            if _SEVERITY_RANK.get(f["severity"], 0) >= 2:
-                mark = "NEW" if f.get("new") else "known"
-                if f.get("waived"):
-                    mark += " waived"
-                elif f.get("reraised"):
-                    mark += " RERAISED"
-                lines.append(f"[{f['severity'].upper()}] {mark} {f['rule_id']} "
-                             f"{f['artifact']}:{f['line']}  {f['evidence']}")
+            rank = _SEVERITY_RANK.get(f["severity"], 0)
+            if rank < 2:
+                continue
+            g = (_drift_group(f["artifact"])
+                 if f["rule_id"].startswith("drift_") else None)
+            if g:
+                d = groups.setdefault(g, {"rank": rank, "n": {}})
+                d["rank"] = max(d["rank"], rank)
+                k = (f["artifact_class"], f["rule_id"][6:])
+                d["n"][k] = d["n"].get(k, 0) + 1
+                continue
+            mark = "NEW" if f.get("new") else "known"
+            if f.get("waived"):
+                mark += " waived"
+            elif f.get("reraised"):
+                mark += " RERAISED"
+            rows.append((rank,
+                         f"[{f['severity'].upper()}] {mark} {f['rule_id']} "
+                         f"{f['artifact']}:{f['line']}  {f['evidence']}"))
+        for g, d in sorted(groups.items()):
+            sev_name = next(s for s, r in _SEVERITY_RANK.items()
+                            if r == d["rank"])
+            what = ", ".join("%d %s %s" % (n, cls, chg)
+                             for (cls, chg), n in sorted(d["n"].items()))
+            rows.append((d["rank"],
+                         f"[{sev_name.upper()}] NEW drift: {g} — {what}"))
+        rows.sort(key=lambda r: -r[0])
+        lines += [line for _, line in rows]
         counts = [f"{k}={sev[k]}" for k in
                   sorted(sev, key=lambda s: -_SEVERITY_RANK.get(s, 0))]
         if meta.get("findings_waived"):

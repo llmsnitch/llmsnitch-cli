@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""T1101 guards: plugin version bumps carry the baseline forward —
+"""T1101/T1103 guards: plugin version bumps carry the baseline forward —
 identical content under a renamed cache version root is not drift;
-superseded version keys purge instead of lingering or tombstoning.
+superseded version keys purge instead of lingering or tombstoning; and
+residual drift under a plugin root rolls up to one text line per root.
 
 Run: python3 tests/test_drift_carry_forward.py
 """
@@ -116,6 +117,47 @@ def test_bump_pairs_against_live_versions_too():
         (t / "empty").mkdir()
         _as_home(t, inner)
     with_tmp(body, store=True)
+
+
+def test_drift_rollup_one_text_line_per_plugin_root():
+    """T1103/D06: drift under a plugin root is one text line per root;
+    non-plugin drift prints per file; JSON keeps every per-file row."""
+    meta = {"scan_id": "s", "files_scanned": 4, "files_skipped": 0,
+            "findings_by_severity": {"high": 4}}
+
+    def row(art, rid, cls):
+        return {"severity": "high", "rule_id": rid, "artifact": art,
+                "artifact_class": cls, "line": 0, "evidence": "changed",
+                "new": True}
+    f = [row("~/.claude/plugins/cache/m/p/2.0.0/hooks/a.sh",
+             "drift_changed", "hook_script"),
+         row("~/.claude/plugins/cache/m/p/2.0.0/hooks/b.sh",
+             "drift_changed", "hook_script"),
+         row("~/.claude/plugins/cache/m/p/2.0.0/.mcp.json",
+             "drift_added", "mcp_config"),
+         row("~/.claude/settings.json", "drift_changed", "claude_settings")]
+    txt = scan.to_text(meta, f)
+    assert ("[HIGH] NEW drift: plugin m/p 2.0.0 — "
+            "2 hook_script changed, 1 mcp_config added") in txt, txt
+    assert "drift_changed ~/.claude/settings.json:0" in txt, txt
+    assert "a.sh" not in txt and "b.sh" not in txt, txt
+    assert len(json.loads(scan.to_json(meta, f))["findings"]) == 4
+
+
+def test_marketplace_drift_groups_per_clone():
+    """T1103: marketplace-clone drift rolls up under the clone name."""
+    meta = {"scan_id": "s", "files_scanned": 2, "files_skipped": 0,
+            "findings_by_severity": {"high": 2}}
+    f = [{"severity": "high", "rule_id": "drift_changed", "line": 0,
+          "artifact": "~/.claude/plugins/marketplaces/off/plugins/x/h.py",
+          "artifact_class": "hook_script", "evidence": "changed",
+          "new": True},
+         {"severity": "high", "rule_id": "drift_added", "line": 0,
+          "artifact": "~/.claude/plugins/marketplaces/off/plugins/x/m.json",
+          "artifact_class": "mcp_config", "evidence": "added", "new": True}]
+    txt = scan.to_text(meta, f)
+    assert ("[HIGH] NEW drift: marketplace off — "
+            "1 hook_script changed, 1 mcp_config added") in txt, txt
 
 
 if __name__ == "__main__":
