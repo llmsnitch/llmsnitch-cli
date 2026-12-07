@@ -741,10 +741,11 @@ def test_many_string_payload_stays_under_a_second():
     def body(t):
         times = []
         for _ in range(3):
-            t0 = time.perf_counter()
+            # CPU time: wall clock on a shared, loaded machine measures the load.
+            t0 = time.process_time()
             with contextlib.redirect_stdout(io.StringIO()):
                 assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
-            times.append(time.perf_counter() - t0)
+            times.append(time.process_time() - t0)
         assert sorted(times)[1] < 1.0, times
         assert store.iter_events("big") is not None
     _with_tmp_store(body)
