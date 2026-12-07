@@ -138,17 +138,19 @@ def _marketplace_roots(t, keys):
     roots = []
     for clone in sorted(t.glob("plugins/marketplaces/*")):
         try:
-            plugs = json.loads((clone / ".claude-plugin" /
-                                "marketplace.json").read_text())["plugins"]
+            doc = json.loads((clone / ".claude-plugin" /
+                              "marketplace.json").read_text())
+            plugs = doc["plugins"]
             if keys is None or not isinstance(plugs, list):
                 raise ValueError
         except (OSError, ValueError, KeyError, TypeError):
             roots.append(clone)
             continue
+        names = {clone.name, str(doc.get("name"))}  # dir may != market name
         subs, whole = [clone / ".claude-plugin"], False
         for p in plugs:
-            if (not isinstance(p, dict)
-                    or "%s@%s" % (p.get("name"), clone.name) not in keys):
+            if (not isinstance(p, dict) or not any(
+                    "%s@%s" % (p.get("name"), n) in keys for n in names)):
                 continue
             src = p.get("source")
             if not isinstance(src, str):
@@ -175,8 +177,8 @@ def _plugin_roots(t):
         installed = {e.get("installPath") for v in plugmap.values()
                      for e in (v or []) if isinstance(e, dict)}
         keys = set(plugmap)
-    except (OSError, ValueError, AttributeError):
-        installed, keys = set(), None
+    except (OSError, ValueError, AttributeError, TypeError):
+        installed, keys = set(), None   # hostile manifest: never crash
     roots = _marketplace_roots(t, keys)
     for plug in sorted(t.glob("plugins/cache/*/*")):
         try:
