@@ -136,13 +136,17 @@ def add_build(meta, build):
     meta["builds"] = builds
 
 
-def iter_events(session_id):
+def iter_events(session_id, needles=()):
+    """A session's rows. With `needles`, only lines holding one of those
+    substrings are parsed (a cheap pre-filter; the caller still matches)."""
     p = sessions_root() / _safe_sid(session_id) / "events.ndjson"
     try:
         lines = p.read_text().splitlines()
     except OSError:
         return
     for line in lines:
+        if needles and not any(n in line for n in needles):
+            continue
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
@@ -251,39 +255,51 @@ _CAPTURE = {
     "call ids": ("call ids", lambda ev: ev.get("event") == "PreToolUse"
                  and bool(ev.get("tool_use_id"))),
 }
+# A row can match a capture kind only if its text holds one of these.
+_CAPTURE_NEEDLES = ("PostToolUseFailure", "PermissionDenied", "tool_use_id")
 
 
-def record_bounds(since=0.0):
-    """What the Record itself shows it could not have seen, computed on read
-    (one pass, no cache). Returns (starts, observed, first_row):
-      starts    {kind: earliest ts} over claude-code sessions, for each capture
-                kind that appears at all;
-      observed  {harness: {"errors": bool, "denied": bool}}, True when that
-                counter is non-zero in at least one session of the harness;
-      first_row earliest ts at or after `since` of any claude-code row, or
-                None when the window holds none."""
-    starts, observed, first_row = {}, {}, None
-    for sid, _ in list_sessions():
-        harness = read_meta(sid).get("harness", "claude-code")
-        h = observed.setdefault(harness, {"errors": False, "denied": False})
-        try:
-            s = summarize(sid)
-        except TypeError:   # a row whose ts is not a number: counters unknown
-            s = {"errors": 0, "denied": 0}
-        h["errors"] = h["errors"] or bool(s["errors"])
-        h["denied"] = h["denied"] or bool(s["denied"])
-        if harness != "claude-code":
+def capture_starts():
+    """{kind: earliest ts} over claude-code sessions, for each capture kind
+    that appears in the Record at all. Computed on read, no cache. Sessions
+    are read oldest-first and skipped unread once every kind has a start
+    earlier than the session's own."""
+    starts = {}
+    for sid, start in reversed(list_sessions()):
+        # ponytail: the skip trusts that a session's rows do not predate its
+        # start; a backdated row in a later session would be missed.
+        if (len(starts) == len(_CAPTURE) and isinstance(start, (int, float))
+                and start >= max(starts.values())):
             continue
-        for ev in iter_events(sid):
+        if read_meta(sid).get("harness", "claude-code") != "claude-code":
+            continue
+        for ev in iter_events(sid, _CAPTURE_NEEDLES):
             ts = ev.get("ts")
             if not isinstance(ts, (int, float)):
                 continue
-            if ts >= since and (first_row is None or ts < first_row):
-                first_row = ts
             for kind, (_, match) in _CAPTURE.items():
                 if match(ev) and ts < starts.get(kind, ts + 1):
                     starts[kind] = ts
-    return starts, observed, first_row
+    return starts
+
+
+def observed_counters():
+    """{harness: {"errors": bool, "denied": bool}}: True when that counter is
+    non-zero in at least one session of the harness. Computed on read, no
+    cache; newest-first, and a harness stops being read once both are seen."""
+    observed = {}
+    for sid, _ in list_sessions():
+        harness = read_meta(sid).get("harness", "claude-code")
+        h = observed.setdefault(harness, {"errors": False, "denied": False})
+        if all(h.values()):
+            continue
+        try:
+            s = summarize(sid)
+        except TypeError:   # a row whose ts is not a number: counters unknown
+            continue
+        h["errors"] = h["errors"] or bool(s["errors"])
+        h["denied"] = h["denied"] or bool(s["denied"])
+    return observed
 
 
 def _local_day(ts):

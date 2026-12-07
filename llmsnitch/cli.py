@@ -96,7 +96,7 @@ def cmd_list(out, argv=()):
         return 0
 
     id_col_w = max(max(len(prefixes[sid]) for sid, _ in summaries), 2)
-    _, observed, _ = store.record_bounds()
+    observed = store.observed_counters()
 
     out.write(f"{'ID':<{id_col_w}} {'HARNESS':<12} {'FIRST EVENT':<17} {'TOOLS':>5} {'ERR':>4} "
               f"{'HEALTH':>6} ENDED\n")
@@ -122,7 +122,7 @@ def cmd_show(token, out):
         out.write(f"[ERROR] no such session: {token}\n")
         return 2
     s = store.summarize(sid)
-    _, observed, _ = store.record_bounds()
+    observed = store.observed_counters()
     seen = observed[s["harness"]]
     errors = f"{s['errors']} errors" if seen["errors"] else "errors not observed"
     out.write(f"session   {s['session_id']}\n"

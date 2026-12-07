@@ -202,12 +202,11 @@ def check_events(rules, events):
     return breaches
 
 
-def _write_bounds(out, n_sessions, n_calls, window_start):
+def _write_bounds(out, n_sessions, n_calls, first_row):
     out.write(f"audited {n_sessions} session(s), {n_calls} tool call(s), "
               f"build {llmsnitch.build_id()}\n")
-    starts, _, first_row = store.record_bounds(window_start)
-    for line in store.partial_lines(starts, ("call ids", "failures", "denials"),
-                                    first_row):
+    for line in store.partial_lines(store.capture_starts(),
+                                    ("call ids", "failures", "denials"), first_row):
         out.write(line + "\n")
 
 
@@ -249,12 +248,21 @@ def cmd_rules(argv, out, config_path=None):
     sev_counts = {"high": 0, "medium": 0, "low": 0}
     actionable = False  # any medium/high breach with ran or unknown outcome
     n_sessions = n_calls = 0
+    first_row = None   # earliest hook-recorded row in the window
 
     for sid, _mtime in sessions:
         meta = store.read_meta(sid)
         evs = list(store.iter_events(sid))
-        calls = sum(1 for e in evs if e.get("event") == "PreToolUse"
-                    and isinstance(e.get("ts"), (int, float)) and e["ts"] >= cutoff)
+        hooked = meta.get("harness", "claude-code") == "claude-code"
+        calls = 0
+        for e in evs:
+            ts = e.get("ts")
+            if not isinstance(ts, (int, float)) or ts < cutoff:
+                continue
+            if e.get("event") == "PreToolUse":
+                calls += 1
+            if hooked and (first_row is None or ts < first_row):
+                first_row = ts
         n_calls += calls
         n_sessions += 1 if calls else 0
         windowed = [b for b in check_events(loaded, evs) if b["ts"] >= cutoff]
@@ -276,12 +284,12 @@ def cmd_rules(argv, out, config_path=None):
 
     if n_breach_sessions == 0:
         out.write("[OK] no rule breaches in window\n")
-        _write_bounds(out, n_sessions, n_calls, cutoff)
+        _write_bounds(out, n_sessions, n_calls, first_row)
         return 0
 
     parts = [f"{v} {k}" for k, v in sev_counts.items() if v]
     out.write(f"{n_breach_sessions} session(s) with breaches: {', '.join(parts)}\n")
-    _write_bounds(out, n_sessions, n_calls, cutoff)
+    _write_bounds(out, n_sessions, n_calls, first_row)
     return 1 if actionable else 0
 
 

@@ -292,6 +292,19 @@ def test_check_no_failures_line_when_window_is_after_first_failure():
     _with_tmp_store(body)
 
 
+def test_first_failure_date_survives_a_long_running_older_session():
+    def body(t):
+        late = 9 * _DAY     # s1 starts first but records every capture kind late
+        _seed("s1", _calls(2) + [_failure(late), ("PermissionDenied", late, {}),
+                                 ("PreToolUse", late, {"tool": "Bash", "tool_use_id": "t1"})])
+        _seed("s2", _calls(2, 3 * _DAY) + [_failure(4 * _DAY)])
+        _seed("s3", _calls(2, 10 * _DAY))
+        rc, text = _check({"range": "all", "max_tool_fail_rate": 100.0, "health_floor": 0})
+        assert rc == 0
+        assert f"partial — no failures recorded before {_date(4 * _DAY)}\n" in text, text
+    _with_tmp_store(body)
+
+
 def test_check_failures_never_captured():
     def body(t):
         _seed("s1", _calls(2))
