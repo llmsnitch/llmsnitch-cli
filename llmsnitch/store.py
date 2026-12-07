@@ -12,6 +12,13 @@ import time
 from pathlib import Path
 
 
+class AmbiguousSession(Exception):
+    """Raised by resolve_session when a token prefix matches ≥2 sessions."""
+    def __init__(self, candidates):
+        self.candidates = candidates
+        super().__init__(f"ambiguous prefix matches: {candidates}")
+
+
 def base_dir():
     return Path(os.environ.get("LLMSNITCH_DIR", "~/.llmsnitch")).expanduser()
 
@@ -125,35 +132,89 @@ def iter_events(session_id):
 
 
 def list_sessions():
-    """[(session_id, mtime)] newest first."""
+    """[(session_id, start_ts)] newest-first by meta started_at,
+    else first-event ts, else dir mtime. Cheap: one meta read and
+    at most one first-line read per session."""
     root = sessions_root()
     out = []
     for d in root.iterdir():
-        if d.is_dir():
-            out.append((d.name, d.stat().st_mtime))
+        if not d.is_dir():
+            continue
+        sid = d.name
+        ts = None
+        try:
+            m = json.loads((d / "meta.json").read_text())
+            if isinstance(m, dict):
+                ts = m.get("started_at")
+        except (OSError, json.JSONDecodeError):
+            pass
+        if ts is None:
+            try:
+                with open(d / "events.ndjson") as f:
+                    ev = json.loads(f.readline())
+                    if isinstance(ev, dict):
+                        ts = ev.get("ts")
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        if ts is None:
+            ts = d.stat().st_mtime
+        out.append((sid, ts))
     out.sort(key=lambda t: t[1], reverse=True)
     return out
+
+
+def resolve_session(token):
+    """Full sid when token is an exact sid or unique prefix.
+    Returns None if nothing matches; raises AmbiguousSession if ≥2 match."""
+    sids = [sid for sid, _ in list_sessions()]
+    if token in sids:
+        return token   # exact match wins over longer ids starting with it
+    matches = [s for s in sids if s.startswith(token)]
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    raise AmbiguousSession(matches)
 
 
 def summarize(session_id):
     """Aggregate counters from events + whatever meta recorded. Cheap enough
     to recompute on read — no counter caching to drift."""
     first_ts = last_ts = None
-    tool_calls = errors = 0
+    tool_calls = errors = denied = interrupted = 0
     tools = {}
+    agents = {}
+    subagent_cost = None
     for ev in iter_events(session_id):
         ts = ev.get("ts") or 0
         first_ts = ts if first_ts is None else min(first_ts, ts)
         last_ts = ts if last_ts is None else max(last_ts, ts)
-        if ev.get("event") == "PostToolUse":
+        evt = ev.get("event")
+        if evt in ("PostToolUse", "PostToolUseFailure"):
             tool_calls += 1
             name = ev.get("tool") or "?"
             tools[name] = tools.get(name, 0) + 1
-            if ev.get("error"):
+            if ev.get("interrupted"):
+                interrupted += 1
+            elif ev.get("error"):
                 errors += 1
+            at = ev.get("agent_type")
+            if at:
+                agents[at] = agents.get(at, 0) + 1
+        elif evt == "PermissionDenied":
+            denied += 1
+        elif evt == "SubagentStop":
+            c = ev.get("cost_usd")
+            if c is not None:
+                subagent_cost = (subagent_cost or 0) + c
     meta = read_meta(session_id)
     if "error_count" in meta:   # ledger sessions: errors come from meta (C4)
         errors = meta["error_count"]
+    meta_cost = meta.get("cost_usd")
+    if meta_cost is not None or subagent_cost is not None:
+        cost_usd = (meta_cost or 0) + (subagent_cost or 0)
+    else:
+        cost_usd = None
     return {
         "session_id": session_id,
         "harness": meta.get("harness", "claude-code"),
@@ -164,11 +225,15 @@ def summarize(session_id):
         "tool_calls": tool_calls,
         "errors": errors,
         "tools": tools,
-        "cost_usd": meta.get("cost_usd"),
+        "cost_usd": cost_usd,
         "cost_note": meta.get("cost_note"),
         "total_tokens": meta.get("total_tokens"),
         "cwd": meta.get("cwd", ""),
         "ended": bool(meta.get("ended_at")),
+        "denied": denied,
+        "interrupted": interrupted,
+        "agents": agents,
+        "subagent_cost_usd": subagent_cost,
     }
 
 
