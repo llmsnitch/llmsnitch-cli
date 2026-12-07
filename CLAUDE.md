@@ -7,7 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **`AGENTS.md`** — the Decision/Actor/Novelty test every user-facing alert must pass.
 - **`CONTEXT.md`** — canonical vocabulary (Surface, Outlet, Category, Cold trail, Hot state, …). Use these words in code, config, and docs.
 - **`docs/notifier-spec.md`** — the notify-layer destination.
-- **`.wayfinder/*/map.md`** — decision records per effort (harness-team D01–D15, scan-rollout, submodule-clearout, rd-triage). Closed maps are history — never rewritten.
+- **`.wayfinder/*/map.md`** — decision records per effort (harness-team D01–D15, scan-rollout, submodule-clearout, rd-triage, dep-audit, digest-outlet, digest-rollup, drift-legibility, notification-click, quiet-light, quiet-patrol). Closed maps are history — never rewritten.
+- **`docs/adr/`** — architecture decision records; `0001-bulletin-egress.md` (accepted 2026-09-11) establishes `bulletin refresh` as the product's only sanctioned network egress.
 
 ## Non-negotiable constraints
 
@@ -23,8 +24,7 @@ These are enforced by `tests/test_llmsnitch.py` — a change that breaks any of 
 ## Architecture
 
 Two packages ship in the wheel: `llmsnitch` (15 modules) and
-`fs_coil` (the notify layer — the scan's finding routing imports it).
-`fs_coil/ledger.py` and `fs_coil/digest.py` are the notify layer's read side (digest outlet, `.wayfinder/digest-outlet/map.md`).
+`fs_coil` (~30-module notify layer — scan and dep-audit findings route through it; also provides rendering, monitoring, watcher, dashboard, deny-rules, history, and theming for TUI and patrol surfaces). Key subsystems: `ledger.py` / `digest.py` (read side, `.wayfinder/digest-outlet/map.md`); `notify.py` / `notifier.py` / `classify.py` (routing and classification); `render_*.py` + `report*.py` (display); `light_watcher.py` + `monitor.py` (patrol/watcher surfaces).
 
 - `cli.py` — argparse-free dispatch. `hook <event>` is the hot path; everything else is human-facing.
 - `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. On `Stop`, folds transcript usage into `meta.json`.
@@ -43,13 +43,17 @@ Data flow: Claude Code hook → `cli hook <event>` → `hook.handle` → `store.
 ## Commands
 
 ```bash
-python3 tests/all.py                 # the whole suite (3 files); stdlib runner, no pytest
+python3 tests/all.py                 # the whole suite (15 files); stdlib runner, no pytest
 python3 tests/test_llmsnitch.py       # any single test file still runs standalone
 pip install -e .                       # dev install; entry point: llmsnitch
 llmsnitch setup                        # print hooks block
 llmsnitch setup --write                # install (from a plain terminal, not inside CC)
 llmsnitch list | show <id> | check     # read-side
 llmsnitch scan --waive RULE_ID ARTIFACT --reason TEXT   # ARTIFACT may be a quoted fnmatch glob
+llmsnitch ingest                       # sweep harness ledgers
+llmsnitch patrol [--write]             # daily scan LaunchAgent plist; --write installs it
+llmsnitch depaudit [--waive ...]       # dep-audit; exit 0/1/2
+llmsnitch bulletin refresh             # fetch bulletin now
 LLMSNITCH_DIR=/tmp/foo llmsnitch …     # override base dir (used by tests)
 fs-coil digest [--show|--full|--prune|--install-agent]   # daily digest of the notify ledger
 fs-coil noise | prune --target notify | status           # ledger recall, retention, degraded flag
