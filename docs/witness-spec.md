@@ -58,18 +58,20 @@ direction is checked.
 | `hook erroring` | any erroring turn | fix the install (`pipx install --force …`) | session id, turn time | rolls up per stretch, like `no hooks` |
 | `missed call` | any missed call | investigate that call: `llmsnitch show <id>` | session id, tool name, the call's Ledger time | always individual |
 
-**While you were away**: when a finding's span overlaps Ledger absence
-markers (`away_summary` system lines, or turns not started by the user per
-`turnOrigin` / `promptSource`), the finding carries the suffix
+**While you were away**: when a finding's span overlaps a Ledger absence
+marker (an `away_summary` system line), the finding carries the suffix
 `while you were away`. It is an annotation only, never a finding of its own.
-The `turnOrigin` / `promptSource` values that mean "not the user" are
-unverified: confirm them against a real Ledger before building the fixture.
+v1 reads `away_summary` only (verified present in real Ledgers). Turns not
+started by the user (`turnOrigin` / `promptSource`) join only if a probe of
+real Ledgers shows values that clearly mean "not the user" — scheduled,
+loop, and the like (`.wayfinder/token-signals/tools/transcript_shape.py`
+prints them).
 
 ### Ledger fields read (metadata only)
 
 `type`, `subtype`, `timestamp`, `sessionId`, `isSidechain`, `agentId`,
-`hookInfos[].command`, `hookErrors`, `permissionMode`, `turnOrigin`,
-`promptSource`, `message.content[].type|id|name` for `tool_use`,
+`hookInfos[].command`, `hookErrors`, `permissionMode`,
+`message.content[].type|id|name` for `tool_use`,
 `message.content[].tool_use_id|is_error` for `tool_result`. Never message
 text, thinking, tool inputs or results, or cost fields (`costUSD`,
 `totalCostUSD`).
@@ -125,8 +127,8 @@ unwitnessed: record stopped at 14:31, 22 turns after — llmsnitch witness 3619f
 
 `scan --patrol` runs witness in the same process, like dep-audit (T508),
 worst exit code wins (`1` is never masked by `2`). Each finding becomes a
-notify row: surface `hook-witness` (name proposed, not yet grilled; it
-joins `CONTEXT.md`'s **Surface** list), new category `unwitnessed_work`:
+notify row: surface `hook-witness` (added to `CONTEXT.md`'s **Surface**
+list when built), new category `unwitnessed_work`:
 `("24h", "high", "investigate the session; detail: llmsnitch witness")`.
 `actor_bucket` is `claude-code`; the subject is the finding line (kind,
 session prefix, cwd, time, the away suffix).
@@ -174,8 +176,9 @@ blocks, raises or prints.
 ## Build checklist
 
 Tests use the existing seams (`LLMSNITCH_DIR`, `LLMSNITCH_NOTIFY_DIR`) plus
-`CLAUDE_CONFIG_DIR` for the Ledger root (proposed, mirroring `CODEX_HOME`);
-stdlib runner (`tests/all.py`).
+`CLAUDE_CONFIG_DIR` for the Ledger root — Claude Code's own setting for
+relocating `~/.claude`, honoured in production too, as codex ingest honours
+`CODEX_HOME`; stdlib runner (`tests/all.py`).
 
 1. Ledger fixture: duplicated `tool_use` blocks, an `is_error` result, a
    subagent file, stop summaries with and without `llmsnitch hook`, one
