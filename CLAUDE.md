@@ -27,10 +27,10 @@ Two packages ship in the wheel: `llmsnitch` (17 modules) and
 `fs_coil` (~30-module notify layer — scan and dep-audit findings route through it; also provides rendering, monitoring, watcher, dashboard, deny-rules, history, and theming for TUI and patrol surfaces). Key subsystems: `ledger.py` / `digest.py` (read side, `.wayfinder/digest-outlet/map.md`); `notify.py` / `notifier.py` / `classify.py` (routing and classification); `render_*.py` + `report*.py` (display); `light_watcher.py` + `monitor.py` (patrol/watcher surfaces).
 
 - `cli.py` — argparse-free dispatch. `hook <event>` is the hot path; everything else is human-facing.
-- `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. Also wired: `PostToolUseFailure`, `PermissionDenied`, `SubagentStop` (appends subagent cost; never rewrites meta — subagents race). On `Stop`, folds transcript usage into `meta.json`.
+- `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. Also wired: `PostToolUseFailure`, `PermissionDenied`, `SubagentStop` (appends subagent usage; never rewrites meta — subagents race). On `Stop`, folds transcript usage into `meta.json`.
 - `store.py` — the only module that touches disk. Append-only NDJSON; tolerates a truncated tail (in-progress sessions).
-- `transcript.py` — offline cost estimate from the Claude Code transcript's own `usage` records. Pricing table lives here; unknown models fall to sonnet-tier with a `cost_note`, never an invented rate.
-- `gate.py` — pure `evaluate(cfg, summaries)` returning `(verdict, findings)`. Cost gate is disabled in `subscription` mode (default) — most users are on Max/Pro and aren't billed per token; errors and health still gate.
+- `transcript.py` — token usage per model from the Claude Code transcript's own `usage` records (dedupes split lines, skips `<synthetic>`). Counts only, never prices: llmsnitch is a tripwire, not a meter.
+- `gate.py` — pure `evaluate(cfg, summaries)` returning `(verdict, findings)`. Gates on tool-fail rate and health; there is no cost axis.
 - `setup_cmd.py` — prints or writes the Claude Code hooks block. `--write` **refuses to run inside a Claude Code session** (`CLAUDECODE` env set): the monitored agent must not edit its own hook wiring. Snapshots `settings.json` first.
 - `harness.py` / `ingest.py` — multi-harness support per `docs/harness-adapter-contract.md`: declarative registry + lazy ledger-first ingestion with cursors (codex is the first non-Claude harness, T106).
 - `scan.py` / `scanrules.py` — the config-audit surface: rule-pack audit over agent config artifacts; findings route through `fs_coil.notify` as `scan_finding`.
@@ -39,7 +39,7 @@ Two packages ship in the wheel: `llmsnitch` (17 modules) and
 - `patrol.py` — LaunchAgent plist print/`--write` for the daily unattended scan (`com.slav-it.llmsnitch-patrol`); `scan --patrol` stamps `meta.trigger`.
 - `__init__.py` — `__version__`.
 
-Data flow: Claude Code hook → `cli hook <event>` → `hook.handle` → `store.append_event` → NDJSON. On `Stop`, `transcript.usage_from_transcript` + `estimate_cost` → `meta.json`. `list`/`show`/`check` re-read from disk — no cached counters to drift.
+Data flow: Claude Code hook → `cli hook <event>` → `hook.handle` → `store.append_event` → NDJSON. On `Stop`, `transcript.usage_from_transcript` → `meta.json`. `list`/`show`/`check` re-read from disk — no cached counters to drift.
 
 ## Commands
 

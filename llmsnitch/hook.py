@@ -153,9 +153,7 @@ def handle(event_name, stdin=None):
             if tp:
                 totals = transcript.usage_from_transcript(tp)
                 if totals:
-                    cost, tokens, _ = transcript.estimate_cost(totals)
-                    ev["cost_usd"] = cost
-                    ev["tokens"] = tokens
+                    ev["tokens"] = transcript.total_tokens(totals)
                     ev["models"] = sorted(totals)
             # append-only: concurrent subagents would race a meta.json rewrite
         elif event_name == "Stop":
@@ -168,7 +166,7 @@ def handle(event_name, stdin=None):
 
 
 def _finalize(sid, payload):
-    """On Stop: fold transcript usage/cost into meta.json."""
+    """On Stop: fold transcript usage into meta.json."""
     meta = store.read_meta(sid)
     meta["session_id"] = sid
     meta.setdefault("started_at", _first_ts(sid) or store.now())
@@ -178,12 +176,8 @@ def _finalize(sid, payload):
     if tp:
         totals = transcript.usage_from_transcript(tp)
         if totals:
-            cost, tokens, unknown = transcript.estimate_cost(totals)
-            meta["cost_usd"] = cost
-            meta["total_tokens"] = tokens
+            meta["total_tokens"] = transcript.total_tokens(totals)
             meta["models"] = sorted(totals)
-            if unknown:
-                meta["cost_note"] = "unknown model priced at sonnet tier"
     store.write_meta(sid, meta)
 
 

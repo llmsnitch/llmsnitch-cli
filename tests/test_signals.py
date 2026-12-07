@@ -179,11 +179,11 @@ def test_subagent_stop_row_basic():
         assert ev["event"] == "SubagentStop"
         assert ev["agent_id"] == "a1"
         assert ev["agent_type"] == "tester"
-        assert "cost_usd" not in ev
+        assert "tokens" not in ev
     _with_tmp_store(body)
 
 
-def test_subagent_stop_cost_folding():
+def test_subagent_stop_usage_folding():
     def body(t):
         tr = t / "agent.jsonl"
         tr.write_text(json.dumps({"type": "assistant", "message": {
@@ -194,21 +194,19 @@ def test_subagent_stop_cost_folding():
             agent_transcript_path=str(tr), stop_hook_active=False))
         ev = list(store.iter_events("s1"))[0]
         totals = transcript.usage_from_transcript(str(tr))
-        exp_cost, exp_tok, _ = transcript.estimate_cost(totals)
-        assert ev.get("cost_usd") == exp_cost
-        assert ev.get("tokens") == exp_tok
+        assert ev.get("tokens") == transcript.total_tokens(totals) == 1_000_000
         assert ev.get("models") == ["claude-sonnet-4-6"]
     _with_tmp_store(body)
 
 
-def test_subagent_stop_missing_transcript_skips_cost():
+def test_subagent_stop_missing_transcript_skips_usage():
     def body(t):
         hook.handle("SubagentStop", _payload(
             "SubagentStop", agent_id="a1",
             agent_transcript_path="/no/such/file.jsonl",
             stop_hook_active=False))
         ev = list(store.iter_events("s1"))[0]
-        assert "cost_usd" not in ev
+        assert "tokens" not in ev
     _with_tmp_store(body)
 
 

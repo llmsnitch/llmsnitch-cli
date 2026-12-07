@@ -63,7 +63,7 @@ def test_edge_pages_every_call():
     def body(t, delivered, errors):
         for i in range(3):
             assert nf.notify("gate", "threshold_breach",
-                             "cost 6.10 > ceiling 5.00", _now=T0 + i) is True
+                             "health 40 < 70", _now=T0 + i) is True
         assert [r["novelty_reason"] for r in _rows(t)][1:] == ["edge", "edge"]
         assert len(delivered) == 3
     _with_tmp(body)

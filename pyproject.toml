@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llmsnitch"
 version = "0.1.0"
-description = "Local-only tracing and cost/health auditing for AI coding agents. Zero network code."
+description = "Local-only tracing and health auditing for AI coding agents. Zero network code."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

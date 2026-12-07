@@ -183,47 +183,14 @@ def test_summarize_agents():
              "agent_id": "a1", "agent_type": "tester"},
             # SubagentStop carries agent_type but is NOT a tool call — must not count.
             {"ts": now + 2, "event": "SubagentStop", "agent_id": "a1",
-             "agent_type": "tester", "cost_usd": 0.5},
+             "agent_type": "tester"},
         ])
         s = store.summarize("s1")
         assert s["agents"] == {"tester": 2}, s["agents"]
     _with_store(body)
 
 
-def test_summarize_subagent_cost():
-    """SubagentStop cost_usd accumulates in subagent_cost_usd and adds to cost_usd."""
-    def body(sr):
-        now = time.time()
-        _seed(sr, "s1", {"started_at": now, "cost_usd": 2.0}, [
-            {"ts": now, "event": "SubagentStop", "agent_id": "a1",
-             "agent_type": "t", "cost_usd": 1.5},
-        ])
-        s = store.summarize("s1")
-        assert s["subagent_cost_usd"] == 1.5, s["subagent_cost_usd"]
-        assert s["cost_usd"] == 3.5, s["cost_usd"]
-    _with_store(body)
 
-
-def test_summarize_no_cost_returns_none():
-    """cost_usd is None when neither meta nor subagent contribute."""
-    def body(sr):
-        _seed(sr, "s1", {"started_at": 1.0})
-        s = store.summarize("s1")
-        assert s["cost_usd"] is None, s["cost_usd"]
-        assert s["subagent_cost_usd"] is None, s["subagent_cost_usd"]
-    _with_store(body)
-
-
-def test_summarize_meta_cost_none_plus_subagent():
-    """meta cost_usd=None + subagent contributes subagent-only total."""
-    def body(sr):
-        now = time.time()
-        _seed(sr, "s1", {"started_at": now, "cost_usd": None}, [
-            {"ts": now, "event": "SubagentStop", "cost_usd": 0.75},
-        ])
-        s = store.summarize("s1")
-        assert s["cost_usd"] == 0.75, s["cost_usd"]
-    _with_store(body)
 
 
 # --- cmd_list ---
@@ -372,7 +339,7 @@ def test_cmd_show_denied_interrupted_agents_lines():
     """cmd_show emits denied/interrupted and by-agent lines when set."""
     def body(sr):
         now = time.time()
-        _seed(sr, "sumz", {"started_at": now, "cost_usd": 2.0}, [
+        _seed(sr, "sumz", {"started_at": now}, [
             {"ts": now, "event": "PostToolUse", "tool": "Bash", "error": False},
             {"ts": now + 1, "event": "PostToolUseFailure", "tool": "Bash", "error": True},
             {"ts": now + 2, "event": "PostToolUseFailure", "tool": "Bash",
@@ -381,7 +348,7 @@ def test_cmd_show_denied_interrupted_agents_lines():
             {"ts": now + 4, "event": "PostToolUse", "tool": "Read", "error": False,
              "agent_id": "a1", "agent_type": "tester"},
             {"ts": now + 5, "event": "SubagentStop", "agent_id": "a1",
-             "agent_type": "tester", "cost_usd": 1.5},
+             "agent_type": "tester"},
         ])
         out = io.StringIO()
         rc = cli.cmd_show("sumz", out)
@@ -392,20 +359,6 @@ def test_cmd_show_denied_interrupted_agents_lines():
         assert "tester" in text, text
     _with_store(body)
 
-
-def test_cmd_show_subagent_cost_line():
-    """cmd_show prints a subagent cost line when subagent_cost_usd is set."""
-    def body(sr):
-        now = time.time()
-        _seed(sr, "sub1", {"started_at": now, "cost_usd": 1.0}, [
-            {"ts": now, "event": "SubagentStop", "cost_usd": 0.5},
-        ])
-        out = io.StringIO()
-        cli.cmd_show("sub1", out)
-        text = out.getvalue()
-        assert "subagent" in text, text
-        assert "0.50" in text, text
-    _with_store(body)
 
 
 # --- gate check latest ---

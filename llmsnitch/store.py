@@ -184,7 +184,6 @@ def summarize(session_id):
     tool_calls = errors = denied = interrupted = 0
     tools = {}
     agents = {}
-    subagent_cost = None
     for ev in iter_events(session_id):
         ts = ev.get("ts") or 0
         first_ts = ts if first_ts is None else min(first_ts, ts)
@@ -203,18 +202,9 @@ def summarize(session_id):
                 agents[at] = agents.get(at, 0) + 1
         elif evt == "PermissionDenied":
             denied += 1
-        elif evt == "SubagentStop":
-            c = ev.get("cost_usd")
-            if c is not None:
-                subagent_cost = (subagent_cost or 0) + c
     meta = read_meta(session_id)
     if "error_count" in meta:   # ledger sessions: errors come from meta (C4)
         errors = meta["error_count"]
-    meta_cost = meta.get("cost_usd")
-    if meta_cost is not None or subagent_cost is not None:
-        cost_usd = (meta_cost or 0) + (subagent_cost or 0)
-    else:
-        cost_usd = None
     return {
         "session_id": session_id,
         "harness": meta.get("harness", "claude-code"),
@@ -225,15 +215,12 @@ def summarize(session_id):
         "tool_calls": tool_calls,
         "errors": errors,
         "tools": tools,
-        "cost_usd": cost_usd,
-        "cost_note": meta.get("cost_note"),
         "total_tokens": meta.get("total_tokens"),
         "cwd": meta.get("cwd", ""),
         "ended": bool(meta.get("ended_at")),
         "denied": denied,
         "interrupted": interrupted,
         "agents": agents,
-        "subagent_cost_usd": subagent_cost,
     }
 
 

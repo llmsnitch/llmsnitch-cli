@@ -535,7 +535,7 @@ def test_files_are_0600():
     _with_tmp_store(body)
 
 
-def test_stop_folds_transcript_cost():
+def test_stop_folds_transcript_usage():
     def body(t):
         tr = t / "transcript.jsonl"
         tr.write_text(
@@ -545,57 +545,24 @@ def test_stop_folds_transcript_cost():
             + "garbage line\n")
         hook.handle("Stop", _payload("Stop", transcript_path=str(tr), cwd="/x"))
         meta = store.read_meta("s1")
-        assert meta["cost_usd"] == 12.0, meta   # 1M*2$ + 1M*10$ per MTok
+        assert meta["models"] == ["claude-sonnet-5"], meta
         assert meta["total_tokens"] == 2_000_000
         assert meta["ended_at"] > 0
     _with_tmp_store(body)
 
 
-def test_cost_math_cache_and_unknown_model():
-    totals = {"weird-model-x": {"input": 1_000_000, "output": 0,
-                                "cache_read": 1_000_000, "cache_create": 1_000_000}}
-    cost, tokens, unknown = transcript.estimate_cost(totals)
-    # sonnet default: 3 + 0.3 (10% read) + 3.75 (125% create) = 7.05
-    assert cost == 7.05, cost
-    assert tokens == 3_000_000 and unknown
-
 
 def test_gate_verdicts_and_exit_codes():
-    cfg = dict(gate.DEFAULTS, billing_mode="per_token")
-    healthy = {"session_id": "a", "started_at": 1, "tool_calls": 10,
-               "errors": 0, "cost_usd": 0.5}
-    costly = dict(healthy, session_id="b", cost_usd=9.9)
+    cfg = dict(gate.DEFAULTS)
+    healthy = {"session_id": "a", "started_at": 1, "tool_calls": 10, "errors": 0}
     flaky = dict(healthy, session_id="c", errors=5)
     assert gate.evaluate(cfg, [healthy]) == ("pass", [])
-    v, f = gate.evaluate(cfg, [costly, flaky])
-    assert v == "breach" and len(f) == 2
-    assert "cost $9.90" in f[0]["reasons"][0]
+    v, f = gate.evaluate(cfg, [healthy, flaky])
+    assert v == "breach" and len(f) == 1
+    assert "tool-fail" in f[0]["reasons"][0]
     assert gate.EXIT_PASS == 0 and gate.EXIT_BREACH == 1 and gate.EXIT_OPERATIONAL == 2
 
 
-def test_subscription_mode_skips_cost_breach():
-    """Cost gate is per-token only — subscription plans aren't billed the
-    theoretical per-token equivalent, so a $916 session shouldn't page you."""
-    cfg = dict(gate.DEFAULTS, billing_mode="subscription")
-    assert cfg["billing_mode"] == "subscription"   # default is subscription
-    costly = {"session_id": "b", "started_at": 1, "tool_calls": 10,
-              "errors": 0, "cost_usd": 916.41}
-    assert gate.evaluate(cfg, [costly]) == ("pass", [])
-    # Error-rate and health gates still fire regardless of billing mode.
-    flaky = dict(costly, errors=5)
-    v, f = gate.evaluate(cfg, [flaky])
-    assert v == "breach"
-    assert not any("cost" in r for r in f[0]["reasons"])
-
-
-def test_fable_priced_from_table():
-    """Fable-5 is in the pricing table at $10/$50 — must not fall to unknown."""
-    totals = {"claude-fable-5": {"input": 1_000_000, "output": 1_000_000,
-                                 "cache_read": 0, "cache_create": 0}}
-    cost, tokens, unknown = transcript.estimate_cost(totals)
-    assert not unknown, "fable-5 must be priced from table, not fall to unknown"
-    # $10/M input + $50/M output
-    assert cost == 60.0, cost
 
 
 def test_gate_operational_when_empty():
@@ -617,7 +584,7 @@ def test_health_formula():
 def test_config_per_key_fallback(tmp=None):
     with tempfile.TemporaryDirectory() as t:
         cfgfile = Path(t) / "config"
-        cfgfile.write_text("[gate]\ncost_ceiling = junk\n"
+        cfgfile.write_text("[gate]\nhealth_floor = junk\n"
                            "max_tool_fail_rate = 25  # comment\n")
         orig = gate.os.path.expanduser
         gate.os.path.expanduser = \
@@ -626,7 +593,7 @@ def test_config_per_key_fallback(tmp=None):
             cfg = gate.load_cfg()
         finally:
             gate.os.path.expanduser = orig
-        assert cfg["cost_ceiling"] == 5.0
+        assert cfg["health_floor"] == 70
         assert cfg["max_tool_fail_rate"] == 25.0
 
 
@@ -703,7 +670,7 @@ def test_codex_ledger_signal_set():
         assert meta["models"] == sorted([azure, "gpt-5.5"])
         assert meta["error_count"] == 2, "mcp+patch errors; interrupted excluded"
         assert meta["started_at"] and meta["ended_at"] > meta["started_at"]
-        assert meta["signals_partial"] and meta["cost_usd"] is None
+        assert meta["signals_partial"]
         assert meta["src"]["sha256"]
         for line in (t / "sessions" / _CODEX_SID / "events.ndjson").read_text().splitlines():
             ev = json.loads(line)
@@ -869,33 +836,6 @@ def test_hook_session_id_traversal_contained():
         assert all("/" not in n and n not in (".", "..") for n in names)
     with_tmp(body, store=True)
 
-
-def test_cost_note_shown_in_show():
-    from tests._seams import with_tmp
-    from llmsnitch import cli
-    def body(t, delivered, errors):
-        # ingest shape: note without cost (codex sessions)
-        sdir = t / "store" / "sessions" / "codex-noted"
-        sdir.mkdir(parents=True)
-        (sdir / "meta.json").write_text(json.dumps({
-            "started_at": 1700000000.0, "cost_usd": None,
-            "cost_note": "unpriced: no vendor-cited rates "
-                         "for this provider yet"}))
-        out = io.StringIO()
-        assert cli.cmd_show("codex-noted", out) == 0
-        assert "unpriced" in out.getvalue(), out.getvalue()
-        # hook shape: note beside a cost figure (unknown model)
-        sdir = t / "store" / "sessions" / "priced-noted"
-        sdir.mkdir(parents=True)
-        (sdir / "meta.json").write_text(json.dumps({
-            "started_at": 1700000000.0, "cost_usd": 1.23, "total_tokens": 10,
-            "cost_note": "unknown model priced at sonnet tier"}))
-        out = io.StringIO()
-        assert cli.cmd_show("priced-noted", out) == 0
-        text = out.getvalue()
-        assert "1.23" in text, text
-        assert "unknown model priced at sonnet tier" in text, text
-    with_tmp(body, store=True)
 
 
 def test_cli_main_dispatch():

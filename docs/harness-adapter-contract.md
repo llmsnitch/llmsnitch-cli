@@ -14,9 +14,6 @@ is to notice when a model is being used without the user's knowledge —
 something sneaky going on — never cost control, never troubleshooting.
 Every contract term below serves detection:
 
-- **Cost is a detection signal.** Low-resolution, high-level "how much is
-  being spent" exists to make unnoticed usage visible. No precision
-  pretense.
 - **Errors are a suspicion proxy.** Error counts indicate activity the user
   didn't consent to, not bugs to fix.
 - **An unknown model id is itself a signal.** A model name never seen before
@@ -29,7 +26,7 @@ Every contract term below serves detection:
 Every adapter, without exception:
 
 1. **Zero network code** — the no-network grep guard in
-   `tests/test_llmsnitch.py` must pass. Pricing data, dossier facts, and
+   `tests/test_llmsnitch.py` must pass. Dossier facts, and
    registry values are gathered at design time by humans/agents; shipped
    code only reads local files.
 2. **Stdlib only, Python 3.9+** — `sqlite3` is stdlib and permitted
@@ -62,7 +59,6 @@ finalizes against the dossier format) carries at least:
 | `session_format` | `jsonl` \| `sqlite` \| `jsonl.zstd` \| … |
 | `config_paths` | harness config locations (context, not scanned here) |
 | `registry` | paths / exes / signing_ids for the agent registry (C9) |
-| `provider_families` | model-id pattern → provider family, for pricing (C7) |
 | `tier` | support state: `live+ledger` \| `ledger` \| `deferred` (C3) |
 
 The optional code hook exists only where formats genuinely diverge (SQLite
@@ -109,7 +105,7 @@ the signal set from a real or fixture session file, or the run does not
 advance. Gate signals the adapter cannot supply (a format records no
 errors) are skipped **visibly** — `check` output says so
 (`health: n/a — codex sessions record no error events`), following the
-subscription-mode precedent of honest disablement.
+honest-disablement precedent.
 
 ### C5 — Canonical event row and store shape
 
@@ -142,21 +138,10 @@ caps. Only the redacted copy exists in our store.
 If message-body ingestion is ever wanted, free-text PII redaction becomes
 a dedicated research effort first — it is out of this contract.
 
-### C7 — Pricing: one coarse shared table
+### C7 — Pricing (retired 2026-10-19)
 
-One shared pricing module serves all adapters. Provider-family rates keyed
-by model-id patterns; adapters contribute only their `provider_families`
-mapping. Rules:
-
-- Low resolution by design (tripwire, not invoice).
-- **No invented prices** — every provider family designates a fallback
-  tier; an unmatched model id prices at the fallback **and** raises the
-  `unknown model` flag, which is a first-class detection signal (see
-  Purpose doctrine). The notifier category wiring for it belongs to the
-  notifier effort, not this contract — the contract only names the signal.
-- The table is generated at **design time** with cited sources (the team's
-  dossier-researcher may use the network; shipped code may not), committed
-  as static code like today's Anthropic table in `transcript.py`.
+llmsnitch records token counts per model and never prices them; the shared
+pricing table was removed together with the cost axis.
 
 ### C8 — Ingestion trigger and cursors
 

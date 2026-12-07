@@ -84,8 +84,6 @@ def _write_session(name, path, parsed):
         "ended_at": parsed.get("ended_at"),
         "error_count": parsed.get("error_count", 0),
         "signals_partial": parsed.get("signals_partial"),
-        "cost_usd": None,
-        "cost_note": "unpriced: no vendor-cited rates for this provider yet",
         "src": src,
     })
 

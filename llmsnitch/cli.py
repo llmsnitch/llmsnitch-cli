@@ -4,7 +4,7 @@
   llmsnitch list [--since Nh|Nd] [--harness NAME]
                               recorded sessions, newest first
   llmsnitch show <id|prefix>  one session: aggregates + recent events
-  llmsnitch check             cost/fail-rate/health gate (exit 0/1/2)
+  llmsnitch check             fail-rate/health gate (exit 0/1/2)
   llmsnitch scan [ROOT ...]   config audit over agent artifacts (exit 0/1/2);
                               --waive RULE_ID ARTIFACT --reason TEXT adds a waiver
                               (ARTIFACT may be an fnmatch glob — quote it; * crosses /)
@@ -37,14 +37,6 @@ def _unique_prefix(sid, all_sids):
         if sum(1 for s in all_sids if s.startswith(prefix)) == 1:
             return prefix
     return sid  # full id (happens when sid is a prefix of another sid)
-
-
-def _cost_label(cost, subscription):
-    """Label a cost figure honestly. Subscription mode: bracket it as an
-    estimate the user isn't actually billed for."""
-    if cost is None:
-        return "-"
-    return f"~${cost:.2f}" if subscription else f"${cost:.2f}"
 
 
 def _fmt_ts(ts):
@@ -99,24 +91,16 @@ def cmd_list(out, argv=()):
         out.write("no sessions match the filter\n")
         return 0
 
-    cfg = gate.load_cfg()
-    subscription = cfg["billing_mode"] == "subscription"
-    header_cost = "EST.COST" if subscription else "COST"
     id_col_w = max(max(len(prefixes[sid]) for sid, _ in summaries), 2)
 
     out.write(f"{'ID':<{id_col_w}} {'HARNESS':<12} {'STARTED':<17} {'TOOLS':>5} {'ERR':>4} "
-              f"{'HEALTH':>6} {header_cost:>9}  ENDED\n")
+              f"{'HEALTH':>6} ENDED\n")
     for sid, s in summaries:
         h = gate.health(s["tool_calls"], s["errors"])
-        cost = _cost_label(s.get("cost_usd"), subscription)
         pfx = prefixes[sid]
         out.write(f"{pfx:<{id_col_w}} {s['harness'][:12]:<12} {_fmt_ts(s['started_at']):<17} "
-                  f"{s['tool_calls']:>5} {s['errors']:>4} {h:>6} {cost:>9}  "
+                  f"{s['tool_calls']:>5} {s['errors']:>4} {h:>6}  "
                   f"{'yes' if s['ended'] else 'live'}\n")
-    if subscription:
-        out.write("note: est.cost = per-token equivalent; "
-                  "subscription plans are not billed this. "
-                  "Set [gate] billing_mode = per_token to enforce.\n")
     return 0
 
 
@@ -140,23 +124,14 @@ def cmd_show(token, out):
               f"health {gate.health(s['tool_calls'], s['errors'])}\n")
     if s.get("signals_partial"):   # honest degradation (contract C4)
         out.write(f"health    partial — {s['signals_partial']}\n")
+    if s.get("total_tokens"):
+        out.write(f"tokens    {s['total_tokens']}\n")
     if s.get("denied") or s.get("interrupted"):
         out.write(f"access    denied {s.get('denied', 0)}, "
                   f"interrupted {s.get('interrupted', 0)}\n")
     if s.get("agents"):
         parts = ", ".join(f"{k}={v}" for k, v in sorted(s["agents"].items()))
         out.write(f"by agent  {parts}\n")
-    if s.get("cost_usd") is not None:
-        subscription = gate.load_cfg()["billing_mode"] == "subscription"
-        prefix = "est.cost" if subscription else "cost    "
-        out.write(f"{prefix}  {_cost_label(s['cost_usd'], subscription)} "
-                  f"({s.get('total_tokens', 0)} tokens)"
-                  + (" — subscription plans not billed this\n"
-                     if subscription else "\n"))
-    if s.get("subagent_cost_usd") is not None:
-        out.write(f"subagent  ${s['subagent_cost_usd']:.2f}\n")
-    if s.get("cost_note"):
-        out.write(f"note      {s['cost_note']}\n")
     if s["tools"]:
         top = sorted(s["tools"].items(), key=lambda kv: -kv[1])
         out.write("by tool   " + ", ".join(f"{k}={v}" for k, v in top[:8]) + "\n")

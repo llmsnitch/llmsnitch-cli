@@ -1,6 +1,6 @@
 # llmsnitch
 
-Local-only tracing, cost/health gating, and filesystem tripwires for AI
+Local-only tracing, health gating, and filesystem tripwires for AI
 coding agents. This glossary is the canonical vocabulary for the notify
 layer (`docs/notifier-spec.md`); code, config, ledger, and docs all use
 these words.
@@ -139,7 +139,7 @@ _Avoid_: unsupported, blocked
 
 **Dossier**:
 The single per-harness fact sheet (trace locations, config paths, hook
-system, pricing source, exes/signing ids, admission verdict) that feeds the
+system, exes/signing ids, admission verdict) that feeds the
 adapter, the registry entry, and later the scan seed table.
 _Avoid_: profile, spec, survey
 
@@ -221,6 +221,6 @@ _Avoid_: violation, hit, offense
 **Recap**:
 The read-side summary of what agents did in a time window — commits,
 pushes, PRs, writes outside the session cwd, subagent fan-out, failures,
-denials, breaches, est. cost. Pulled by the user (`llmsnitch recap`), never
+denials, breaches. Pulled by the user (`llmsnitch recap`), never
 pushed. Contrast **Digest**, which summarizes the notify ledger.
 _Avoid_: report, summary, standup

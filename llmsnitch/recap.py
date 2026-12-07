@@ -8,8 +8,8 @@ import os
 import re
 import time
 
-from . import gate, rules, store
-from .cli import _cost_label, _fmt_ts, _unique_prefix
+from . import rules, store
+from .cli import _fmt_ts, _unique_prefix
 
 
 _DEFAULT_WINDOW = 12 * 3600  # seconds
@@ -120,7 +120,6 @@ def collect(since_ts, now=None, ids=None, config_path=None):
             and (cwd_pfx is None or not p.startswith(cwd_pfx))
         )
 
-        s = store.summarize(sid)
         result.append({
             "session_id": sid,
             "harness": meta.get("harness", "claude-code"),
@@ -136,7 +135,6 @@ def collect(since_ts, now=None, ids=None, config_path=None):
             "outside_writes": outside,
             "agents": agents,
             "breaches": rules.check_events(loaded_rules, window),
-            "cost_usd": s.get("cost_usd"),
         })
 
     result.sort(key=lambda r: (r.get("started_at") or 0), reverse=True)
@@ -197,8 +195,6 @@ def cmd_recap(argv, out, config_path=None):
         out.write(f"[OK] no agent activity since {_fmt_ts(since_ts)}\n")
         return 0
 
-    cfg = gate.load_cfg()
-    subscription = cfg["billing_mode"] == "subscription"
     all_sids = [r["session_id"] for r in rows]
 
     tot_commits = tot_pushes = tot_prs = tot_breaches = 0
@@ -251,8 +247,6 @@ def cmd_recap(argv, out, config_path=None):
             extra_b = len(breaches) - 5
             if extra_b > 0:
                 out.write(f"+{extra_b} more breaches\n")
-
-        out.write(f"est.cost {_cost_label(r.get('cost_usd'), subscription)}\n")
 
         tot_commits += r["commits"]
         tot_pushes += len(r["pushes"])

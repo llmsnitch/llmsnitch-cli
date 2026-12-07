@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for llmsnitch.transcript — pricing table, usage parsing, dedupe.
+"""Tests for llmsnitch.transcript — usage parsing, dedupe.
 
 Run: python3 tests/test_transcript.py
 """
@@ -18,233 +18,28 @@ from llmsnitch import transcript  # noqa: E402
 M = 1_000_000
 
 
-def _near(a, b):
-    return abs(a - b) < 1e-6
-
-
-def _cost(model, i=0, o=0, r=0, c=0, c1h=None):
-    t = {"input": i, "output": o, "cache_read": r, "cache_create": c}
-    if c1h is not None:
-        t["cache_create_1h"] = c1h
-    return transcript.estimate_cost({model: t})
-
-
 def _write(path, rows):
     with open(path, "w") as f:
         for r in rows:
             f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
 
 
-# --- Pricing table: every named row ------------------------------------------
-
-def test_opus_5_5_pricing():
-    cost, _, unknown = _cost("claude-opus-5-5", i=M, o=M, r=M, c=M)
-    assert not unknown
-    assert _near(cost, 4 + 20 + 0.20 + 5.0), cost   # read=0.05x, create=1.25x
-
-def test_opus_5_pricing():
-    cost, _, unknown = _cost("claude-opus-5", i=M, o=M, r=M)
-    assert not unknown
-    assert _near(cost, 5 + 25 + 0.50), cost   # 5*0.10 read
-
-def test_fable_5_1_pricing():
-    cost, _, unknown = _cost("claude-fable-5-1", i=M, r=M)
-    assert not unknown
-    assert _near(cost, 10 + 0.25), cost   # read=0.025x
-
-def test_mythos_5_1_pricing():
-    cost, _, unknown = _cost("claude-mythos-5-1", o=M)
-    assert not unknown
-    assert _near(cost, 50.0), cost
-
-def test_fable_5_pricing():
-    cost, _, unknown = _cost("claude-fable-5", i=M, r=M)
-    assert not unknown
-    assert _near(cost, 10 + 1.0), cost   # read=0.10x
-
-def test_mythos_5_pricing():
-    cost, _, unknown = _cost("claude-mythos-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 10 + 50), cost
-
-def test_sonnet_5_5_pricing():
-    cost, _, unknown = _cost("claude-sonnet-5-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 12.0), cost
-
-def test_sonnet_5_pricing():
-    cost, _, unknown = _cost("claude-sonnet-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 12.0), cost
-
-def test_sonnet_4_6_pricing():
-    cost, _, unknown = _cost("claude-sonnet-4-6", i=M, o=M, r=M)
-    assert not unknown
-    assert _near(cost, 3 + 15 + 3 * 0.10), cost   # 18.3
-
-def test_sonnet_4_5_pricing():
-    cost, _, unknown = _cost("claude-sonnet-4-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 18.0), cost
-
-def test_sonnet_4_pricing():
-    cost, _, unknown = _cost("claude-sonnet-4", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 18.0), cost
-
-def test_haiku_5_5_pricing():
-    cost, _, unknown = _cost("claude-haiku-5-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 0.60), cost
-
-def test_haiku_4_5_pricing():
-    cost, _, unknown = _cost("claude-haiku-4-5", i=M, o=M)
-    assert not unknown
-    assert _near(cost, 6.0), cost
-
-def test_opus_4_8_pricing():
-    cost, _, unknown = _cost("claude-opus-4-8", i=M)
-    assert not unknown
-    assert _near(cost, 5.0), cost
-
-def test_opus_4_7_pricing():
-    cost, _, unknown = _cost("claude-opus-4-7", i=M)
-    assert not unknown
-    assert _near(cost, 5.0), cost
-
-def test_opus_4_6_pricing():
-    cost, _, unknown = _cost("claude-opus-4-6", i=M)
-    assert not unknown
-    assert _near(cost, 5.0), cost
-
-def test_opus_4_5_pricing():
-    cost, _, unknown = _cost("claude-opus-4-5", i=M)
-    assert not unknown
-    assert _near(cost, 5.0), cost
-
-def test_opus_4_1_pricing():
-    cost, _, unknown = _cost("claude-opus-4-1", i=M)
-    assert not unknown
-    assert _near(cost, 15.0), cost
-
-def test_opus_4_pricing():
-    cost, _, unknown = _cost("claude-opus-4", i=M)
-    assert not unknown
-    assert _near(cost, 15.0), cost
+# --- usage_from_transcript ---
 
 
 # --- Prefix ordering ----------------------------------------------------------
 
-def test_opus_5_5_beats_opus_5():
-    """claude-opus-5-5 must use its own row (4$/MTok), not claude-opus-5 (5$)."""
-    cost, _, _ = _cost("claude-opus-5-5", i=M)
-    assert _near(cost, 4.0), cost
-
-def test_opus_5_not_confused_with_opus_5_5():
-    """claude-opus-5 must use 5$/MTok, not fall to opus-5-5 row."""
-    cost, _, _ = _cost("claude-opus-5", i=M)
-    assert _near(cost, 5.0), cost
-
-def test_opus_4_1_not_matched_by_opus_4():
-    """claude-opus-4-1 must hit 15$/MTok, not the generic claude-opus-4."""
-    cost, _, unknown = _cost("claude-opus-4-1", i=M)
-    assert not unknown
-    assert _near(cost, 15.0), cost
-
-def test_opus_4_8_not_matched_by_opus_4_1():
-    """claude-opus-4-8 is 5$/MTok and must not slip to the opus-4-1 (15$) row."""
-    cost, _, unknown = _cost("claude-opus-4-8", i=M)
-    assert not unknown
-    assert _near(cost, 5.0), cost
-
-def test_sonnet_5_5_beats_sonnet_5():
-    cost55, _, _ = _cost("claude-sonnet-5-5", i=M)
-    cost5, _, _ = _cost("claude-sonnet-5", i=M)
-    assert _near(cost55, 2.0) and _near(cost5, 2.0)   # same rate, different rows
-
-def test_fable_5_1_beats_fable_5():
-    """fable-5-1 has 0.025x read; fable-5 has 0.10x read."""
-    cost1, _, _ = _cost("claude-fable-5-1", r=M)
-    cost5, _, _ = _cost("claude-fable-5", r=M)
-    assert _near(cost1, 10 * 0.025), cost1   # 0.25
-    assert _near(cost5, 10 * 0.10), cost5    # 1.0
-
 
 # --- Date-suffixed model ids --------------------------------------------------
-
-def test_date_suffixed_opus_4_1():
-    """claude-opus-4-1-20250805 matches claude-opus-4-1 prefix (15$/MTok)."""
-    cost, _, unknown = _cost("claude-opus-4-1-20250805", i=M)
-    assert not unknown
-    assert _near(cost, 15.0), cost
-
-def test_date_suffixed_opus_5_5():
-    """Date suffix on opus-5-5 still resolves to 4$/MTok."""
-    cost, _, unknown = _cost("claude-opus-5-5-20260101", i=M)
-    assert not unknown
-    assert _near(cost, 4.0), cost
-
-def test_date_suffixed_sonnet_4_6():
-    cost, _, unknown = _cost("claude-sonnet-4-6-20250101", i=M)
-    assert not unknown
-    assert _near(cost, 3.0), cost
 
 
 # --- Unknown model default ----------------------------------------------------
 
-def test_unknown_model_default():
-    cost, tokens, unknown = _cost("weird-model-x", i=M, r=M, c=M)
-    # sonnet-tier: 3 + 3*0.10 + 3*1.25 = 7.05
-    assert _near(cost, 7.05), cost
-    assert unknown
-    assert tokens == 3 * M
-
-def test_no_claude_prefix_is_unknown():
-    """A model without the 'claude-' prefix never matches the table."""
-    _, _, unknown = _cost("fable-5", i=M)
-    assert unknown
-
 
 # --- Cache read multipliers ---------------------------------------------------
 
-def test_cache_read_fable_5_1_is_0025x():
-    cost, _, _ = _cost("claude-fable-5-1", i=M, r=M)
-    assert _near(cost, 10 + 10 * 0.025), cost
-
-def test_cache_read_mythos_5_1_is_0025x():
-    cost, _, _ = _cost("claude-mythos-5-1", i=M, r=M)
-    assert _near(cost, 10 + 10 * 0.025), cost
-
-def test_cache_read_opus_5_5_is_005x():
-    cost, _, _ = _cost("claude-opus-5-5", r=M)
-    assert _near(cost, 4 * 0.05), cost   # 0.20
-
-def test_cache_read_standard_010x():
-    cost, _, _ = _cost("claude-opus-5", r=M)
-    assert _near(cost, 5 * 0.10), cost   # 0.50
-
 
 # --- Cache write: 5-min (1.25x) vs 1-hour (2.0x) -----------------------------
-
-def test_cache_create_5m_is_125x():
-    cost, _, _ = _cost("claude-opus-5-5", c=M)
-    assert _near(cost, 4 * 1.25), cost   # 5.0
-
-def test_cache_create_1h_is_2x():
-    cost, _, _ = _cost("claude-opus-5-5", c1h=M)
-    assert _near(cost, 4 * 2.0), cost   # 8.0
-
-def test_cache_create_both_tiers():
-    cost, _, _ = _cost("claude-fable-5-1", c=M, c1h=M)
-    assert _near(cost, 10 * 1.25 + 10 * 2.0), cost   # 12.5 + 20
-
-def test_cache_create_1h_absent_tolerated():
-    """estimate_cost with no cache_create_1h key (older callers) must not fail."""
-    totals = {"claude-sonnet-4-6": {"input": M, "output": 0,
-                                     "cache_read": 0, "cache_create": 0}}
-    cost, tokens, _ = transcript.estimate_cost(totals)
-    assert _near(cost, 3.0), cost
-    assert tokens == M
 
 
 # --- usage_from_transcript ----------------------------------------------------
@@ -342,8 +137,7 @@ def test_total_tokens_includes_all_five_counters():
                       "cache_read_input_tokens": 3,
                       "cache_creation": {"ephemeral_5m_input_tokens": 4,
                                          "ephemeral_1h_input_tokens": 5}}}}])
-        _, tokens, _ = transcript.estimate_cost(
-            transcript.usage_from_transcript(p))
+        tokens = transcript.total_tokens(transcript.usage_from_transcript(p))
         assert tokens == 1 + 2 + 3 + 4 + 5, tokens
 
 def test_multi_model_transcript():
@@ -363,7 +157,7 @@ def test_multi_model_transcript():
         assert tot["claude-sonnet-4-6"]["input"] == 200
 
 def test_full_oracle_scenario():
-    """Mirrors c12_cost.py dedupe + synthetic + id-less scenario end-to-end."""
+    """Dedupe + synthetic + id-less scenario end-to-end."""
     with tempfile.TemporaryDirectory() as td:
         p = os.path.join(td, "t.jsonl")
         rows = []

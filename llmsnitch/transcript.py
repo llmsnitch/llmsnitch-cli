@@ -1,51 +1,11 @@
-"""Token usage + cost from a Claude Code transcript (JSONL).
+"""Token usage per model from a Claude Code transcript (JSONL).
 
 The transcript path arrives in every hook payload; assistant messages carry
-`message.usage` and `message.model`. Cost is an offline estimate from the
-pricing table below — edit it when prices change, or override per-call.
-No network, ever.
+`message.usage` and `message.model`. Counts only — llmsnitch is a tripwire,
+not a meter, and never prices anything. No network, ever.
 """
 
 import json
-
-# $ per million tokens: (prefix, input, output, cache_read_multiplier).
-# Rates cached 2026-10-06 from the claude-api skill. Matched by longest
-# prefix of the model id (case-insensitive), so claude-opus-4-8 beats
-# claude-opus-4. cache_write = input * 1.25 (5-min TTL) or * 2.0 (1-hour TTL).
-PRICING = [
-    ("claude-mythos-5-1",  10.0,  50.0, 0.025),
-    ("claude-sonnet-5-5",   2.0,  10.0, 0.10),
-    ("claude-sonnet-4-6",   3.0,  15.0, 0.10),
-    ("claude-sonnet-4-5",   3.0,  15.0, 0.10),
-    ("claude-fable-5-1",   10.0,  50.0, 0.025),
-    ("claude-haiku-5-5",    0.10,  0.50, 0.10),
-    ("claude-haiku-4-5",    1.0,   5.0, 0.10),
-    ("claude-opus-5-5",     4.0,  20.0, 0.05),
-    ("claude-opus-4-8",     5.0,  25.0, 0.10),
-    ("claude-opus-4-7",     5.0,  25.0, 0.10),
-    ("claude-opus-4-6",     5.0,  25.0, 0.10),
-    ("claude-opus-4-5",     5.0,  25.0, 0.10),
-    ("claude-opus-4-1",    15.0,  75.0, 0.10),
-    ("claude-mythos-5",    10.0,  50.0, 0.10),
-    ("claude-sonnet-5",     2.0,  10.0, 0.10),
-    ("claude-sonnet-4",     3.0,  15.0, 0.10),
-    ("claude-fable-5",     10.0,  50.0, 0.10),
-    ("claude-opus-5",       5.0,  25.0, 0.10),
-    ("claude-opus-4",      15.0,  75.0, 0.10),
-]
-# Sorted longest first so a specific model never falls through to a shorter prefix.
-_PRICING_SORTED = sorted(PRICING, key=lambda r: -len(r[0]))
-
-_DEFAULT = (3.0, 15.0, 0.10)  # unknown model → sonnet-tier, flagged in output
-
-
-def _prices(model):
-    """(inp, out, read_mult, unknown) for a model id."""
-    m = (model or "").lower()
-    for prefix, inp, out, read_mult in _PRICING_SORTED:
-        if m.startswith(prefix):
-            return inp, out, read_mult, False
-    return _DEFAULT[0], _DEFAULT[1], _DEFAULT[2], True
 
 
 def usage_from_transcript(path):
@@ -102,23 +62,6 @@ def usage_from_transcript(path):
     return totals
 
 
-def estimate_cost(totals):
-    """(cost_usd rounded to 4 dp, total_tokens, any_unknown_model) from
-    usage totals. Tolerates dicts without 'cache_create_1h' (older callers)."""
-    cost = 0.0
-    tokens = 0
-    unknown = False
-    for model, t in totals.items():
-        inp, out, read_mult, was_default = _prices(model)
-        unknown = unknown or was_default
-        c1h = t.get("cache_create_1h", 0)
-        cost += (
-            t["input"] * inp
-            + t["output"] * out
-            + t["cache_read"] * inp * read_mult
-            + t["cache_create"] * inp * 1.25
-            + c1h * inp * 2.0
-        ) / 1_000_000
-        tokens += (t["input"] + t["output"] + t["cache_read"]
-                   + t["cache_create"] + c1h)
-    return round(cost, 4), tokens, unknown
+
+def total_tokens(totals):
+    return sum(sum(t.values()) for t in totals.values())

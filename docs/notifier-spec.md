@@ -437,7 +437,7 @@ both fields describe the *current* window, not all time (`fs-coil noise`
 and the digest display them; phase 2 ignores them).
 
 `subject` is the tilde-shortened path (or, for `threshold_breach`, the
-verdict summary like `"cost 6.10 > ceiling 5.00"`). `novelty_reason` enum:
+verdict summary like `"health 40 < 70"`). `novelty_reason` enum:
 `first_seen | window_expired | window_repeat | edge | cold_start_suppressed`
 — exactly the outcomes of decision-chain steps 4–5, nothing else. No secret
 *values* ever land in a row — paths and credential types only (same rule as
@@ -865,7 +865,7 @@ map's fog.
   actor_bucket="claude-code")` — the wrappers audit Claude Code sessions,
   so the monitored agent is the actor (AGENTS.md Actor gate), and
   `<subject>` names the breaching session id when the wrapped tool exposes
-  one (e.g. `"session 8f3a: cost 6.10 > ceiling 5.00"`), else the verdict
+  one (e.g. `"session 8f3a: health 40 < 70"`), else the verdict
   summary alone. In `_on_recover`, the same call with `record_only=True` —
   a recovery names no decision (AGENTS.md gate 1), so it is ledgered for
   the digest, never bannered. `fs_coil/bridge.py` is untouched —

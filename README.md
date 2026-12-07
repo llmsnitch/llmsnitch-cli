@@ -1,7 +1,7 @@
 # llmsnitch
 
 See what your AI coding agent actually did. llmsnitch records every tool
-call your agent makes — what ran, what failed, what it cost — into plain
+call your agent makes — what ran, what failed, what it touched — into plain
 local files you own. Nothing to sign into, nothing leaves your machine.
 
 - **Zero network code.** No telemetry, no phone-home — a test greps the
@@ -36,13 +36,13 @@ Run `setup --write` from a plain terminal, not from inside a Claude Code
 session. Start a new agent session and it's recording.
 
 Upgrading? Re-run `llmsnitch setup --write`: newer versions also record tool
-failures, permission denials, and subagent cost. `llmsnitch check` says so
+failures, permission denials, and subagent activity. `llmsnitch check` says so
 until the hooks are complete.
 
 ## Use
 
 ```bash
-llmsnitch list             # sessions: tools, errors, health, cost
+llmsnitch list             # sessions: tools, errors, health
 llmsnitch show <id>        # one session in detail (any unique id prefix)
 llmsnitch check            # gate: exit 0 pass / 1 breach / 2 error
 llmsnitch scan             # audit agent configs for risky artifacts
@@ -68,20 +68,13 @@ Thresholds live in `~/.config/llmsnitch/config`:
 
 ```ini
 [gate]
-cost_ceiling = 5.00        # dollars per session (transcript estimate)
 max_tool_fail_rate = 15    # percent
-health_floor = 70          # health = max(0, 100 - 3*errors - fail_rate)
+health_floor = 70          # health = max(0, 100 - 3*fail_rate)
 range = latest             # latest | today | all
-billing_mode = subscription  # subscription | per_token
 
 [scan]
 discover_roots = ~:~/Library/Application Support  # colon-separated roots the scan probes for agent homes
 ```
-
-On Claude Max/Pro you don't pay per token, so in `subscription` mode
-(the default) cost is shown as an estimate (`~$X`) and the cost gate is
-off — errors and health still gate. Switch to `per_token` for
-pass-through billing and the cost ceiling enforces.
 
 ## House rules
 
