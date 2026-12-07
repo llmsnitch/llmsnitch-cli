@@ -20,6 +20,10 @@
                               house-rule breaches (default 7d; exit 0/1/2)
   llmsnitch witness [--since Nh|Nd] [ID ...]
                               Unwitnessed work: Ledger vs hook record (default 7d; exit 0/1/2)
+  llmsnitch journal export    seal the hook-recorded Record and print a head
+                              to copy off this machine
+  llmsnitch journal verify HEAD
+                              check the Record against a head you hold (exit 0/1/2)
   llmsnitch hook <event>      internal — invoked by Claude Code hooks
 """
 
@@ -199,6 +203,9 @@ def main(argv=None):
     if cmd == "witness":
         from . import witness
         return witness.cmd_witness(argv[1:], out)
+    if cmd == "journal":            # no lazy sweep: verify must not write
+        from . import journal
+        return journal.cmd_journal(argv[1:], out)
     if cmd == "recap":
         from . import recap
         return recap.cmd_recap(argv[1:], out)

@@ -5,6 +5,7 @@ against it. Stdlib only, no network; every test runs on a temp store.
 Run: python3 tests/test_journal.py
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -16,7 +17,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from llmsnitch import hook, journal  # noqa: E402
+from llmsnitch import cli, hook, journal  # noqa: E402
 from tests._seams import run  # noqa: E402
 from tests.test_llmsnitch import _payload, _with_tmp_store  # noqa: E402
 
@@ -451,6 +452,28 @@ def test_unreadable_covered_file_is_operational():
         assert rc == 2, text
         assert "cannot read sessions/s2/events.ndjson" in text, text
         assert "[ALTERED]" not in text and "[OK]" not in text, text
+    _with_tmp_store(body)
+
+
+def test_cli_dispatches_journal_and_help_lists_it():
+    def main(*argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(list(argv))
+        return rc, buf.getvalue()
+
+    def body(t):
+        _seed(t)
+        rc, text = main("--help")
+        assert rc == 0, text
+        assert "llmsnitch journal export" in text and "llmsnitch journal verify" in text, text
+        rc, text = main("journal", "export")
+        assert rc == 0 and _HEAD.search(text), text
+        assert main("journal", "verify", _HEAD.search(text).group(1))[0] == 0
+        for argv in (["journal"], ["journal", "verify"], ["journal", "frob"]):
+            rc, text = main(*argv)
+            assert rc == 2, (argv, text)
+            assert text.startswith("usage: llmsnitch journal"), (argv, text)
     _with_tmp_store(body)
 
 
