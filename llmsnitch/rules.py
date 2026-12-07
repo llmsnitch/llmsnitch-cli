@@ -57,6 +57,9 @@ _OPT_ARGS = (  # words that follow an option and are read, not sent
 )
 _COPIES = (r"(?:^|[;&|()\n])\s*" + _PRE + r"(?:scp|rsync)\b(?=" + _TO_HOST + r")"  # host: first, cheaply
            + _SPAN + r"\s" + _OPT_ARGS + r"['\"]?(?!-|\w+File=)")
+# Both upload patterns start at one of these words, so a command without one
+# cannot match: a C-speed check spares the full pattern on most commands.
+_SENDERS = r"\b(?:curl|wget|nc|ncat|netcat|socat|scp|rsync)\b"
 
 DEFAULT_RULES = [
     {
@@ -134,6 +137,7 @@ DEFAULT_RULES = [
         "severity": "high",
         "tool": "Bash",
         "pattern": _SENDS + _PROTECTED + "|" + _COPIES + _PROTECTED + _TO_HOST,
+        "needs": _SENDERS,
         "why": ("sends a key or credential file to a remote; command text only"
                 " (ATT&CK T1700 AN2079, Sigma proc_creation_lnx_susp_curl_fileupload)"),
     },
@@ -142,6 +146,7 @@ DEFAULT_RULES = [
         "severity": "low",
         "tool": "Bash",
         "pattern": _SENDS + _ANY_FILE + "|" + _COPIES + _ANY_SOURCE + _TO_HOST,
+        "needs": _SENDERS,
         "why": ("sends a local file to a remote; command text only (Sigma"
                 " proc_creation_lnx_susp_curl_fileupload says medium; low here)"),
     },
@@ -159,9 +164,10 @@ def load_rules(path=None):
     for r in DEFAULT_RULES:
         try:
             rx = re.compile(r["pattern"])
+            pre = re.compile(r["needs"]) if "needs" in r else None
         except re.error:
             continue
-        compiled.append(dict(r, rx=rx))
+        compiled.append(dict(r, rx=rx, pre=pre))
 
     cp = configparser.ConfigParser(interpolation=None)
     try:
@@ -240,6 +246,9 @@ def check_events(rules, events):
 
         for rule in rules:
             if rule.get("tool", "Bash") != tool:
+                continue
+            pre = rule.get("pre")
+            if pre is not None and not pre.search(text):
                 continue
             if not rule["rx"].search(text):
                 continue
