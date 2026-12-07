@@ -128,9 +128,15 @@ RULES = [
                 r'(?<!\\")\$\{?(?!CLAUDE_)[A-Za-z_]')),
 ]
 
-# Secret shapes at rest: hook._SECRET (single source of truth) + issuer
-# extensions grounded in Cisco hardcoded_secrets.yaml / skill-detector
+# Secret shapes at rest: hook._SECRET (the shapes the hook redacts) + the
+# extensions below, grounded in Cisco hardcoded_secrets.yaml / skill-detector
 # misconfiguration.go. High-specificity prefixes only (hook.py rationale).
+# The two overlap: hook._SECRET already matches glpat-, npm_, hf_ and sk_live_
+# (with shorter tails), so only the Google AIza key is unique to the list
+# below. Everything else in hook._SECRET (sk-, Slack, AWS, JWT, Bearer, PEM
+# headers, ...) is unique to hook._SECRET. The hook redacts AIza through its
+# own hook._AIZA, outside hook._SECRET; the list below is what flags it at
+# rest. Other hook-only shapes (Basic auth, curl -u, ...) are not scanned.
 SECRET_EXTRA = re.compile(
     r"(AIza[0-9A-Za-z_-]{35}"            # Google API key
     r"|(sk|rk)_live_[0-9a-zA-Z]{24,}"    # Stripe live/restricted

@@ -98,7 +98,10 @@ released after the build matches only after the next weekly rebuild (gap
 ## Fetch, verify, cache
 
 1. Fetch the bulletin file and its `.sha256` sidecar (curl subprocess,
-   ADR 0001).
+   ADR 0001). `llmsnitch bulletin refresh` fetches now; the daily Patrol
+   fetches when the cache is `REFRESH_DAYS` (7) old. The provider that
+   publishes the bulletin is developed independently at
+   `~/Repos/llmsnitch-bulletin`, outside this repo.
 2. Compare the SHA-256 of the raw fetched bytes to the sidecar. On mismatch:
    discard the download, keep the last good cache, record an operational
    condition. The sidecar provides **integrity** (truncation, corruption);

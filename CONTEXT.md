@@ -10,7 +10,9 @@ these words.
 **Surface**:
 An alert-producing subsystem: `fs-coil-light`, `fs-coil-deep`,
 `config-audit`, `dep-audit`, `hook-witness` (Unwitnessed work found
-by holding the Ledger against the hook record), or a future watcher. (The `session-shed` / `agent-flick`
+by holding the Ledger against the hook record), `hook-rules` (a **Breach** of
+a **House rule** found in the Record), `session-check` (a session that ended
+over the gate's thresholds, found by the **Patrol**), or a future watcher. (The `session-shed` / `agent-flick`
 wrapper surfaces were retired 2026-08-27 — `.wayfinder/rd-triage/map.md`.)
 _Avoid_: source, channel, tool
 
@@ -96,7 +98,9 @@ _Avoid_: notification rules
 
 **Patrol**:
 An unattended, scheduled run of the `config-audit` surface (`llmsnitch
-scan` fired by a LaunchAgent). A manual `scan` is not a patrol.
+scan` fired by a LaunchAgent), together with the dep-audit, witness, rules
+and check passes. It ends with one line saying how each pass went. A manual
+`scan` is not a patrol.
 _Avoid_: cron scan, sweep, scheduled job
 
 **Harness**:
@@ -132,8 +136,10 @@ beyond it is optional enrichment.
 _Avoid_: metrics, telemetry
 
 **Ingest cursor**:
-Per-source-file incremental state (path, mtime, size, offset or hash) in
-`ingest-state.json` that keeps ledger sweeps cheap and idempotent.
+Per-source-file incremental state (path, mtime, size, adapter version, offset
+or hash) in `ingest-state.json` that keeps ledger sweeps cheap and idempotent.
+A cursor written by an older adapter version is stale: the file is read
+again.
 _Avoid_: checkpoint, watermark
 
 **Provenance**:
@@ -250,6 +256,27 @@ _Avoid_: rogue agent, gap, missing events, witness file
 **Partial verdict**:
 A verdict or rate whose inputs lacked a kind of evidence for some or all of
 the span it covers: failures before failure capture began, a harness whose
-error count has never been observed non-zero, a gate that judged zero calls.
-Always printed with what was missing.
+error count has never been observed non-zero, a gate that judged zero calls,
+strings that may have been cut without a mark. Always printed with what was
+missing.
 _Avoid_: gap, blind spot, incomplete, degraded
+
+**Journal**:
+The operator-run proof that the hook-recorded **Record** is unchanged since a
+moment the operator chose. It proves "unchanged since", never "true when
+written". It covers only what the hook recorded, and it means something only
+while the operator holds a **Head** away from this machine. Not part of the
+Record, and not the **Cold trail**.
+_Avoid_: audit log, audit trail, integrity file
+
+**Export**:
+One sealing of the Record into the **Journal**, run by the operator from their
+own terminal. It prints a **Head** to keep.
+_Avoid_: backup, snapshot, dump
+
+**Head**:
+The short code an **Export** prints, kept by the operator off this machine
+(on paper, or on a phone note that does not sync back). It is the one part of
+the proof that an agent on this host cannot rewrite. The newest Head vouches
+for every earlier Export.
+_Avoid_: hash, checksum, token, key

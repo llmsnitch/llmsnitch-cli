@@ -41,7 +41,10 @@ Later: llmsnitch journal verify 0a08-a473-df84-57b6-7cf6-4490
 Export appends one line to `~/.llmsnitch/journal.ndjson` (0600, in the 0700
 store): for every hook-recorded `sessions/<id>/events.ndjson`, its byte length
 and the SHA-256 of those bytes, plus the build, the time and a fresh random
-salt. Each line is chained to the one before. Export never touches the hook
+salt. The digest is of the whole file as stored, which is already redacted
+and cut; it is a file digest, not a hash of any one string, and nothing cut
+away or redacted is hashed. A file that holds only one short, guessable row
+can still be confirmed by its digest. Each line is chained to the one before. Export never touches the hook
 hot path; capture is exactly as fast as before. It refuses (exit 2) to append
 to a journal whose last line is cut off or holds any entry not shaped exactly
 as export writes it (no head chained after it could verify), and to seal a
@@ -82,8 +85,8 @@ differ from export N`, naming the export the file contradicts.
 | Result | Exit | Meaning | What to do |
 |---|---|---|---|
 | `[OK]` | exit 0 | Every covered row is proven unchanged since that export. | Cite those rows as proven, and only those rows. |
-| `[ALTERED]` | exit 1 | A covered file was edited, cut, reordered, replaced or removed; or no export in the journal has your head (journal edited, store replaced); or the journal is gone. | Stop citing the Record from that export. Open the named sessions with `llmsnitch show <id>`, run `llmsnitch witness`, and find which agent ran since the export with `llmsnitch list --since <window>`. |
-| `[ERROR]` | exit 2 | Verify could not judge: the head is malformed or failed its check group (a copying error, not tampering), or the journal or a covered file is unreadable. | Recheck your copy of the head, or the store path (`LLMSNITCH_DIR`) and file permissions. |
+| `[ALTERED]` | exit 1 | A covered file was edited, cut, reordered, replaced with different bytes, removed, or its session directory renamed (it reads `missing`); or no export in the journal has your head (journal edited or its last line cut, store replaced); or the journal is gone. | Stop citing the Record from that export. Open the named sessions with `llmsnitch show <id>`, run `llmsnitch witness`, and find which agent ran since the export with `llmsnitch list --since <window>`. |
+| `[ERROR]` | exit 2 | Verify could not judge: the head is malformed or failed its check group (a copying error, not tampering), the journal or a covered file is unreadable, or an entry in the chain up to your head is unreadable (`journal entry N unreadable`). | Recheck your copy of the head, or the store path (`LLMSNITCH_DIR`) and file permissions. |
 
 Exit codes follow the house convention: exit 0 pass, exit 1 altered, exit 2
 operational.
@@ -98,11 +101,19 @@ Every verify run prints this list, whatever the result:
   events file.
 - **Ledger-ingested sessions** (`codex-…` and any other harness in the
   registry): every ingest sweep rewrites them whole, so they can never be
-  covered by a prefix.
+  covered by a prefix. The test is the session's name, so a hook-recorded
+  session whose id starts with a harness name and a hyphen is never covered
+  either.
 - **`meta.json`** (rewritten at every Stop) and every other file in the store
   (scans, waivers, the notify ledger, the bulletin cache).
 - **Anything changed before the first export.** An export proves "unchanged
   since", nothing earlier: it does not prove a row was true when written.
+  That includes an edit to `meta.json` before an export, which can drop a
+  session from that export, and a FIFO or directory put in place of an
+  `events.ndjson` before an export, which the export counts as a session
+  without events (earlier heads still read it as `missing`).
+- **A file replaced by one with the same bytes** (a new inode, or a symlink
+  to identical content). The Record is unchanged, so nothing is reported.
 - **Rows written while an agent controlled capture** (for example after it
   rewired the hooks — witness and the settings drift check own that), and
   **anything done as root or by you**.
@@ -137,3 +148,23 @@ llmsnitch journal export
 
 Then discard every old head. This starts a new trust anchor: nothing before
 the new export 1 is proven.
+
+Verify cannot tell tampering from your own deletion or pruning: both read as
+`[ALTERED] … missing`.
+
+**A junk line in the journal.** A same-user agent can append a junk line to
+`journal.ndjson`. The next export then refuses ("entry N is unreadable"), and
+a well-formed fake entry can make later heads read `[ALTERED]`. Neither can
+make a head you already hold read `[OK]` when it should not. If this happens,
+you do not have to start a new journal: verify reads only the lines up to the
+export your head names, so cutting the junk off the end of `journal.ndjson`
+keeps every earlier head valid. Cut only lines after the last export whose
+head you hold; a line before it is part of that head's chain.
+
+A FIFO planted in place of the journal or of a covered file reads as
+`[ALTERED]` with the message `gone` or `missing`, not "replaced by something
+that is not a file". The verdict is deliberate; only the wording is loose.
+Export refuses instead (exit 2): onto a journal that is a FIFO or a directory
+(`is not a regular file`, `Is a directory`), and when a covered file is over
+4 GiB (`file too large`). A refused first export leaves an empty
+`journal.ndjson` behind; the next export writes export 1 into it.

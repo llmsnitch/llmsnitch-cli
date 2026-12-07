@@ -125,7 +125,9 @@ honest-disablement precedent.
   encoded strings (`fromCharCode`, `atob`, `\x2d` escapes), and bracket or
   computed keys. A decoy literal `cmd` stands in for the whole cell (the
   command is stored, not the cell code), so it can hide what else the cell
-  runs. Commands sent through `write_stdin` are not read.
+  runs. `write_stdin` input is not parsed as a command, but it is stored
+  through `clean_input`, so a typed password with no token shape is kept (up to
+  2,000 characters).
 
 ### C5 — Canonical event row and store shape
 
