@@ -499,6 +499,55 @@ def _drift_salt(art, sha):
         subset, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _cache_slot(art):
+    """('<mkt>/<plug>', version, 'rest/path') for artifacts under a
+    versioned plugin-cache root, else None."""
+    parts = art.split("/")
+    for i in range(len(parts) - 5):
+        if parts[i] == "plugins" and parts[i + 1] == "cache":
+            return ("/".join(parts[i + 2:i + 4]), parts[i + 4],
+                    "/".join(parts[i + 5:]))
+    return None
+
+
+def _carry_forward(baseline, current):
+    """T1101: a plugin version bump renames the walk root; the same
+    (class, relative path, sha) under the new root is the same control
+    surface, not drift. Pre-seed the new keys from any prior version
+    (keeping first_seen_ts) so _drift stays silent for identical files
+    and says changed — not added — for edited ones; then purge every
+    baseline key of the superseded versions so they neither linger
+    (scan stale-keep) nor tombstone as drift_removed."""
+    cur_vers, base = {}, {}
+    for key in current:
+        slot = _cache_slot(key.split("\x1f", 1)[1])
+        if slot:
+            cur_vers.setdefault(slot[0], set()).add(slot[1])
+    for key, entry in baseline.items():
+        cls, art = key.split("\x1f", 1)
+        slot = _cache_slot(art)
+        if slot:
+            base.setdefault(slot[0], {}).setdefault(slot[1], {})[
+                (cls, slot[2])] = (key, entry)
+    for plug, vers in cur_vers.items():
+        old = {v: m for v, m in base.get(plug, {}).items() if v not in vers}
+        if not old or not (vers - set(base.get(plug, {}))):
+            continue        # nothing superseded, or no new root: no bump
+        for key, (sha, cls, agent) in current.items():
+            slot = _cache_slot(key.split("\x1f", 1)[1])
+            if not slot or slot[0] != plug or key in baseline:
+                continue
+            match = [m[(cls, slot[2])] for m in old.values()
+                     if (cls, slot[2]) in m]
+            hit = next((e for _, e in match if e.get("sha256") == sha),
+                       match[0][1] if match else None)
+            if hit:
+                baseline[key] = dict(hit)
+        for m in old.values():
+            for key, _ in m.values():
+                baseline.pop(key, None)
+
+
 def _drift(scan_id, baseline, current, rebaseline):
     """config_drift findings vs baseline; mutates baseline to current.
     First scan (empty baseline) and --rebaseline seed silently. Baseline
@@ -506,6 +555,8 @@ def _drift(scan_id, baseline, current, rebaseline):
     findings = []
     seeded = not baseline
     now = store.now()
+    if not seeded:
+        _carry_forward(baseline, current)
     for key, (sha, cls, agent) in current.items():
         if cls == "hook_state":   # D08: runtime data, never fingerprinted
             continue
