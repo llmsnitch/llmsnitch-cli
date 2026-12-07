@@ -85,9 +85,11 @@ class Ledger:
 
 
 def stored(t, sid, ids=(), with_ids=True, cwd=CWD):
+    """Record rows start just before every fixture's Ledger calls (T0), so
+    an id row that matches no Ledger call still opens the id era (R4.1)."""
     d = t / "store" / "sessions" / sid
     d.mkdir(parents=True)
-    t0 = time.time() - 3600
+    t0 = T0() - 60
     (d / "meta.json").write_text(json.dumps({"session_id": sid, "harness": "claude-code",
                                              "cwd": cwd, "started_at": t0}))
     rows = []
@@ -946,6 +948,61 @@ def test_witness_id_ledger_gone():
         rc, out = cmd([g[:8], live[:8]])
         assert rc == 1 and "1 Claude Code session(s)" in out, out
         assert f"Ledger gone for {g[:8]}" in out, out
+    w(go)
+
+
+def test_resumed_session_spanning_reinstall_checks_only_id_era():
+    def go(t):
+        t0 = T0()
+        L = Ledger()
+        L.prompt(t0)                                       # before the reinstall
+        L.call(t0 + 1, "toolu_pre1"); L.result(t0 + 2, "toolu_pre1")
+        L.call(t0 + 3, "toolu_pre2", name="Edit"); L.result(t0 + 4, "toolu_pre2")
+        L.turn(t0 + 5)
+        L.prompt(t0 + 100)                                 # resumed after it
+        L.call(t0 + 101, "toolu_post1"); L.result(t0 + 102, "toolu_post1")
+        L.call(t0 + 103, "toolu_post2", name="Write"); L.result(t0 + 104, "toolu_post2")
+        L.call(t0 + 105, "toolu_post3", sub=True); L.result(t0 + 106, "toolu_post3", sub=True)
+        L.turn(t0 + 107)
+        s = L.write(t)
+        d = t / "store" / "sessions" / s
+        d.mkdir(parents=True)
+        rows = [{"ts": t0 + 1, "event": "PreToolUse", "tool": "Bash"},     # id-less
+                {"ts": t0 + 3, "event": "PreToolUse", "tool": "Edit"},     # id-less
+                {"ts": t0 + 5, "event": "Stop"},
+                {"ts": t0 + 101, "event": "PreToolUse", "tool": "Bash",
+                 "tool_use_id": "toolu_post1"},
+                {"ts": t0 + 105, "event": "PreToolUse", "tool": "Bash",
+                 "tool_use_id": "toolu_post3"},
+                {"ts": t0 + 107, "event": "Stop"}]                      # post2 never hooked
+        (d / "events.ndjson").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        rep = witness.collect()
+        assert rep["not_comparable"] == [], rep
+        assert kinds(rep) == ["missed_call"], rep["findings"]
+        f = rep["findings"][0]
+        assert f["detail"]["tool_use_id"] == "toolu_post2" and f["detail"]["tool"] == "Write", f
+        assert rep["calls"] == 3, rep
+        assert witness.session_line(s) == ("witness   2/2 turns with the hook · "
+                                           "2/3 calls hooked (2 before ids)"), \
+            witness.session_line(s)
+        assert witness.recap_line(s) == f"unwitnessed: 1 missed call(s) — llmsnitch witness {s[:8]}"
+        rc, out = cmd([s[:8]])
+        assert rc == 1 and out.count("missed call") == 1 and "Edit" not in out, out
+
+        # ids that match no Ledger call: the era opens at the first id row
+        L = Ledger()
+        L.prompt(t0 + 200)
+        L.call(t0 + 201, "toolu_late1"); L.result(t0 + 202, "toolu_late1")
+        L.turn(t0 + 203)
+        late = L.write(t)
+        d = t / "store" / "sessions" / late
+        d.mkdir(parents=True)
+        (d / "events.ndjson").write_text(json.dumps(
+            {"ts": t0 + 900, "event": "PreToolUse", "tool_use_id": "toolu_elsewhere"}) + "\n")
+        rep = witness.collect(ids=[late])
+        assert rep["findings"] == [] and rep["calls"] == 0, rep
+        assert witness.session_line(late).endswith("0/0 calls hooked (1 before ids)"), \
+            witness.session_line(late)
     w(go)
 
 

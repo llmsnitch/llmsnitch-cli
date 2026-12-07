@@ -270,16 +270,20 @@ def _fold(d, parent, calls, results, events, first_ts, cwd):
 
 
 def _store_ids(sid, sess_root):
-    """(stored, {tool_use_id}, meta cwd) from the hook record."""
+    """(stored, {tool_use_id}, first id-row ts, meta cwd) from the hook record."""
     d = sess_root / store._safe_sid(sid)
     if not d.is_dir():
-        return False, set(), ""
-    ids = set()
+        return False, set(), None, ""
+    ids, first = set(), None
     for ev in store.iter_events(sid):
         t = ev.get("tool_use_id")
         if isinstance(t, str) and t:
             ids.add(t)
-    return True, ids, _clean(store.read_meta(sid).get("cwd"))
+            ts = ev.get("ts")
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool) \
+                    and (first is None or ts < first):
+                first = float(ts)
+    return True, ids, first, _clean(store.read_meta(sid).get("cwd"))
 
 
 def _away(events, start):
@@ -302,14 +306,14 @@ def _analyze(sid, path, mtime, sess_root):
     events, first_ts, cwd = _read(path, True, calls, results)
     for sub in _subagent_files(path):
         _read(sub, False, calls, results)
-    stored, ids, meta_cwd = _store_ids(sid, sess_root)
+    stored, ids, first_id_ts, meta_cwd = _store_ids(sid, sess_root)
     turns = [(pos, ts, v[0], v[1]) for pos, (k, ts, v) in enumerate(events) if k == "turn"]
     s = {"sid": sid, "first_ts": first_ts if first_ts is not None else mtime,
          "cwd": cwd or meta_cwd or "", "turns": len(turns),
          "witnessed": sum(1 for t in turns if t[2]),
          "erroring": [t[1] for t in turns if t[3]],
-         "stored": stored, "comparable": bool(ids), "ledger_calls": len(calls),
-         "checked": 0, "hooked": 0, "rejected": 0, "missed": [],
+         "stored": stored, "comparable": False, "ledger_calls": len(calls),
+         "checked": 0, "hooked": 0, "rejected": 0, "before_ids": 0, "missed": [],
          "record_stopped": [], "no_hooks": False, "judged": False}
 
     # Turn test: one record_stopped per gap — a witnessed turn W (erroring
@@ -341,7 +345,17 @@ def _analyze(sid, path, mtime, sess_root):
         i = j
 
     # Call test. An erroring turn is not witnessed here: its calls belong to
-    # the hook_erroring finding.
+    # the hook_erroring finding. Comparability is per call (R4.1): the id
+    # era starts at the earliest Ledger call whose id the record carries;
+    # earlier calls (e.g. a session resumed across a reinstall) are counted
+    # as before-ids, never as missed. A record with no ids at all: not
+    # comparable. A record with ids none of which match a Ledger call: the
+    # era starts at its first id-bearing row.
+    era = min((cts for cid, (cts, _n) in calls.items()
+               if cid in ids and cts is not None), default=None)
+    if era is None and ids:
+        era = first_id_ts
+    s["comparable"] = era is not None
     timed = sorted((ts, w and not e) for _p, ts, w, e in turns if ts is not None)
     tss = [t[0] for t in timed]
     for cid, (cts, name) in calls.items():
@@ -356,6 +370,9 @@ def _analyze(sid, path, mtime, sess_root):
         if j >= len(timed) or not timed[j][1]:
             continue                                  # turn not witnessed / not ended
         if not s["comparable"]:
+            continue
+        if cts < era:
+            s["before_ids"] += 1                      # recorded before ids
             continue
         s["checked"] += 1
         if cid in ids:
@@ -646,9 +663,12 @@ def session_line(sid):
         if not s["comparable"] and s["ledger_calls"]:
             return line + "calls not comparable (recorded before ids)"
         line += f"{s['hooked']}/{s['checked']} calls hooked"
+        notes = []
+        if s["before_ids"]:                           # partly comparable (R4.1)
+            notes.append(f"{s['before_ids']} before ids")
         if s["rejected"]:
-            line += f" ({s['rejected']} rejected before running)"
-        return line
+            notes.append(f"{s['rejected']} rejected before running")
+        return line + (f" ({', '.join(notes)})" if notes else "")
     except Exception as e:  # noqa: BLE001
         return f"witness   unavailable ({type(e).__name__})"
 
