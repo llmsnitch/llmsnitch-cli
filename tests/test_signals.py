@@ -1103,6 +1103,132 @@ def test_window_end_snaps_past_a_token_it_would_cut():
     assert "pppp" not in stored and "<redacted>" in stored, stored[-80:]
 
 
+# ── A JWT is redacted whole (plan 025 slice A) ─────────────────────────────────
+
+def _b64u(raw):
+    import base64
+    if not isinstance(raw, bytes):
+        raw = json.dumps(raw, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _blob(tag, n):
+    """n deterministic bytes standing in for a signature, key or ciphertext."""
+    import hashlib
+    out = b""
+    while len(out) < n:
+        out += hashlib.sha256(tag.encode() + len(out).to_bytes(4, "big")).digest()
+    return out[:n]
+
+
+def _jwt_segments():
+    """Three real-shaped tokens, as lists of segments, built from pieces."""
+    hs = [_b64u({"alg": "HS256", "typ": "JWT"}), _b64u({"sub": "u1"}),
+          _b64u(_blob("hs", 32))]
+    rs = [_b64u({"alg": "RS256", "typ": "JWT", "kid": "key-2026-11"}),
+          _b64u({"sub": "user-42", "iss": "https://idp.example.test", "exp": 1893456000}),
+          _b64u(_blob("rs", 256))]
+    jwe = [_b64u({"alg": "RSA-OAEP-256", "enc": "A256GCM", "kid": "k1"}),
+           _b64u(_blob("jwe-key", 256)), _b64u(_blob("jwe-iv", 12)),
+           _b64u(_blob("jwe-ct", 64)), _b64u(_blob("jwe-tag", 16))]
+    # alg "dir" leaves the encrypted-key segment empty; {} claims encode to e30
+    jwe_dir = [_b64u({"alg": "dir", "enc": "A256GCM"}), "", _b64u(_blob("dir-iv", 12)),
+               _b64u(_blob("dir-ct", 64)), _b64u(_blob("dir-tag", 16))]
+    empty = [hs[0], _b64u({}), _b64u(_blob("empty", 32))]
+    return {"hs256": hs, "rs256": rs, "jwe": jwe, "jwe-dir": jwe_dir, "empty-claims": empty}
+
+
+def test_jwt_is_redacted_whole():
+    tokens = {name: ".".join(segs) for name, segs in _jwt_segments().items()}
+    assert [len(s) for s in _jwt_segments()["hs256"]][:2] == [36, 16]
+    contexts = {
+        "bash": lambda t: f"printf '%s' {t} | wc -c",
+        "write": lambda t: f"# notes\nvalue: {t}\nend\n",
+        "json": lambda t: "echo " + json.dumps({"jwt": t}),
+        "query": lambda t: f"https://svc.example.test/cb?jwt={t}&x=1",
+        "header": lambda t: f"Authorization: {t}",
+        "bearer": lambda t: f"Authorization: Bearer {t}",
+    }
+
+    def body(t):
+        n = 0
+        for cname, make in contexts.items():
+            for tname, tok in tokens.items():
+                sid = f"{cname}-{tname}"
+                text = make(tok)
+                key = "content" if cname == "write" else "command"
+                hook.handle("PreToolUse", _payload(
+                    "PreToolUse", sid=sid,
+                    tool_name="Write" if cname == "write" else "Bash",
+                    tool_input={key: text}))
+                raw = (t / "sessions" / sid / "events.ndjson").read_text()
+                stored = json.loads(raw.splitlines()[0])["input"][key]
+                want = text.replace("Bearer " + tok, "<redacted>").replace(tok, "<redacted>")
+                assert stored == want, (sid, stored)
+                for seg in _jwt_segments()[tname]:
+                    if len(seg) >= 8:  # "" and e30 carry no secret
+                        assert seg[:8] not in raw, (sid, seg[:8])
+                n += 1
+        assert n == len(contexts) * len(tokens)
+    _with_tmp_store(body)
+
+
+def test_jwt_cut_by_the_window_is_redacted():
+    segs = _jwt_segments()
+    rs = segs["rs256"]
+    big = _b64u({"sub": "user-42", "groups": ["g%05d" % i for i in range(1200)]})
+    huge = _b64u({"sub": "user-42", "groups": ["g%05d" % i for i in range(9000)]})
+    assert len(big) > hook._SNAP and len(huge) > hook._MAX_WINDOW
+    hdr = rs[0]
+    jwe = segs["jwe"]
+    huge_ct = _b64u(_blob("jwe-big", 60_000))
+    assert len(huge_ct) > hook._MAX_WINDOW
+    cases = {
+        # the token crosses character 2,000; the window snaps past it
+        "crosses-2000": ("x " * 990 + ".".join(rs) + " tail " + "y " * 2000, rs),
+        # the token crosses the raw window end and is longer than a snap
+        "raw-window-end": ("x " * 950 + ".".join([hdr, big, rs[2]]) + " tail", [hdr, big, rs[2]]),
+        # longer than the largest window: the cut falls inside the payload
+        "past-max-window": ("x " * 900 + ".".join([hdr, huge, rs[2]]) + " tail", [hdr, huge, rs[2]]),
+        # a 36-char HS256 header, under the 40-char fallback, cut inside its payload
+        "short-header": ("x " * 900 + ".".join([segs["hs256"][0], huge, rs[2]]) + " tail",
+                         [segs["hs256"][0], huge, rs[2]]),
+        # a JWE cut inside its ciphertext
+        "jwe-ciphertext": ("x " * 900 + ".".join([jwe[0], jwe[1], jwe[2], huge_ct, jwe[4]]) + " tail",
+                           [jwe[0], jwe[1], jwe[2], huge_ct, jwe[4]]),
+    }
+    for name, (text, parts) in cases.items():
+        assert text.index("eyJ") < hook._MAX_STR, name
+        stored = hook.clean_input({"c": text})[0]["c"]
+        assert len(stored) <= hook._MAX_STR, (name, len(stored))
+        assert "eyJ" not in stored, (name, stored[1800:1900])
+        for seg in parts:
+            assert seg[:8] not in stored, (name, seg[:8])
+        assert "<redacted>" in stored, name
+
+
+def test_jwt_lookalikes_are_kept():
+    pieces = [_b64u(b"hello world, 123"), _b64u(b"payload data 456"), _b64u(b"x" * 32)]
+    assert not any(p.startswith("eyJ") for p in pieces)
+    keep = [
+        "the header of a JWT always starts with eyJ because it decodes to an opening brace",
+        "decode eyJhbGciOiJIUzI1NiJ9 by hand",
+        "version 1.2.3 and 10.20.30-rc1 and v2.0.0.1",
+        "see api.example.com, a.b.c.d and eyJapp.cluster.local",
+        "eyJ.abc.def and eyJabc.defghijk.lmnopqrs and eyJ abcdefgh.ijklmnop.qrstuvwx",
+        "AAAAAAAA.BBBBBBBB.CCCCCCCC and abcdefgh.ijklmnop.qrstuvwx",
+        ".".join(pieces),
+    ]
+    for text in keep:
+        assert hook.clean_input({"c": text})[0]["c"] == text, text
+    assert hook._clean(".".join(pieces) + " " + ".".join(pieces[:2])) == (
+        ".".join(pieces) + " " + ".".join(pieces[:2]))
+    # control: the same text with a real short-payload JWT in it loses only the JWT
+    jwt = ".".join(_jwt_segments()["hs256"])
+    mixed = " | ".join(keep)
+    assert hook.clean_input({"c": mixed + " | " + jwt})[0]["c"] == mixed + " | <redacted>"
+
+
 if __name__ == "__main__":
     from tests._seams import run
     sys.exit(run(globals()))

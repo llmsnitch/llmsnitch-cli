@@ -27,7 +27,11 @@ _SECRET = re.compile(
     r"|gh[pousr]_[A-Za-z0-9]{10,}"              # GitHub tokens
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"            # Slack tokens
     r"|AKIA[0-9A-Z]{16}"                        # AWS access key ids
-    r"|eyJ[A-Za-z0-9_-]{40,}"                   # JWTs
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{8,}"
+    r"(?:\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?)?"  # JWS (3) / JWE (5); {} claims = e30
+    r"|eyJ[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"  # JWE alg dir
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"       # JWT cut inside its payload
+    r"|eyJ[A-Za-z0-9_-]{40,}"                         # JWT cut inside its header
     r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}"        # HTTP Authorization: Bearer
     r"|-----BEGIN[ A-Z]*PRIVATE KEY-----"       # PEM/OpenSSH private key headers
     r")"

@@ -1325,6 +1325,37 @@ def test_scan_walk_skips_junk_and_depth():
             assert not any(junk in p for p in paths), (junk, paths)
 
 
+def test_scan_flags_a_jwt_in_agent_config():
+    """A short-payload HS256 JWT sitting in a settings file is a secret_shape
+    finding (via hook._SECRET), and none of its segments reaches the findings."""
+    import base64
+    import hashlib
+    from llmsnitch import scan
+
+    def b64u(raw):
+        if not isinstance(raw, bytes):
+            raw = json.dumps(raw, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    segs = [b64u({"alg": "HS256", "typ": "JWT"}), b64u({"sub": "u1"}),
+            b64u(hashlib.sha256(b"scan-jwt").digest())]
+    jwt = ".".join(segs)
+
+    def body(t):
+        root = t / "proj"
+        cdir = root / ".claude"
+        cdir.mkdir(parents=True)
+        (cdir / "settings.json").write_text(json.dumps({"env": {"SERVICE_AUTH": jwt}}))
+        buf = io.StringIO()
+        scan.cmd_scan([str(root)], buf)
+        nd = next((t / "scans").iterdir()) / "findings.ndjson"
+        rows = [json.loads(x) for x in nd.read_text().splitlines()]
+        assert "secret_shape" in {r.get("rule_id") for r in rows}, rows
+        raw = nd.read_text()
+        for seg in segs:
+            assert seg[:8] not in raw, "JWT segment re-leaked into findings"
+    _with_tmp_store(body)
+
+
 def test_patrol_write_default_path_and_launchctl():
     """--write with no seam path takes the default branch: HOME-anchored
     plist + log dir, bootout then bootstrap; bootstrap rc!=0 exits 2."""
