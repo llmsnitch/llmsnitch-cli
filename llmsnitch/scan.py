@@ -524,7 +524,9 @@ def _key_salts(art, cls):
             doc = _cj_subset(doc)
         if not isinstance(doc, dict):
             return None
-        return {k: _canon_sha(v) for k, v in doc.items()}
+        # key NAMES are hostile input too: redact before they can reach
+        # baseline.json or evidence (CLAUDE.md constraint 4)
+        return {hook._clean(str(k)): _canon_sha(v) for k, v in doc.items()}
     except Exception:   # noqa: BLE001 — hostile file: evidence degrades
         return None
 
@@ -547,25 +549,29 @@ def _entry(art, cls, salt, first_seen):
 def _changed_evidence(prev, entry):
     """drift_changed evidence that names a decision (T1104): the changed
     top-level keys when both entries carry key salts, plus size delta and
-    previous-sha prefix (the semantic salt for ~/.claude.json). Falls back
-    to plain "changed"; capped like rule evidence."""
+    previous-sha prefix (for ~/.claude.json: the semantic salt, and the
+    size delta is whole-file, churn included). Falls back to plain
+    "changed"; redacted and capped like rule evidence, with the key list
+    bounded so the mechanical tail survives the cap."""
     head = "changed"
     old_k, new_k = prev.get("keys"), entry.get("keys")
     if isinstance(old_k, dict) and isinstance(new_k, dict):
         diff = sorted(k for k in set(old_k) | set(new_k)
                       if old_k.get(k) != new_k.get(k))
+        if len(diff) > 4:
+            diff = diff[:4] + ["+%d more" % (len(diff) - 4)]
         if diff:
-            head = ", ".join(diff) + " changed"
+            head = ", ".join(k[:32] for k in diff) + " changed"
     mech = []
     if isinstance(prev.get("size"), int) and isinstance(entry.get("size"),
                                                         int):
         mech.append("%+dB" % (entry["size"] - prev["size"]))
-    prev_sha = str(prev.get("sha256", ""))[:8]
-    if prev_sha:
-        mech.append("was " + prev_sha)
+    prev_sha = prev.get("sha256")
+    if isinstance(prev_sha, str) and prev_sha:
+        mech.append("was " + prev_sha[:8])
     if mech:
         head += " (" + ", ".join(mech) + ")"
-    return head[:_EVIDENCE_CAP]
+    return hook._clean(head)[:_EVIDENCE_CAP]
 
 
 def _cache_slot(art):

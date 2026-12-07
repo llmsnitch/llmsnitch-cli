@@ -198,7 +198,29 @@ def test_settings_drift_names_changed_keys():
         d = _drift_rows(t)
         assert len(d) == 1, d
         assert d[0]["evidence"].startswith("env, hooks changed ("), d
-        assert "was " + prev_sha in d[0]["evidence"], d
+        assert "+0B, was " + prev_sha in d[0]["evidence"], d
+    _with_tmp_store(body)
+
+
+def test_secret_shaped_key_name_is_redacted_everywhere():
+    """gate-1104 MAJOR: a secret-shaped top-level KEY NAME must never
+    reach findings.ndjson, scan text output, or baseline.json raw —
+    redaction happens before disk (CLAUDE.md constraint 4)."""
+    def body(t):
+        root = t / "root"
+        c = root / ".claude"
+        c.mkdir(parents=True)
+        s = c / "settings.json"
+        s.write_text(json.dumps({"hooks": {"a": 1}}))
+        assert scan.cmd_scan([str(root)], io.StringIO()) == 0
+        s.write_text(json.dumps({"hooks": {"a": 1}, SECRET: {"x": 1}}))
+        buf = io.StringIO()
+        assert scan.cmd_scan([str(root)], buf) == 1
+        assert SECRET not in buf.getvalue(), buf.getvalue()
+        assert SECRET not in (t / "baseline.json").read_text()
+        d = _drift_rows(t)
+        assert len(d) == 1 and SECRET not in json.dumps(d), d
+        assert "changed" in d[0]["evidence"], d
     _with_tmp_store(body)
 
 
