@@ -455,6 +455,87 @@ def test_unreadable_covered_file_is_operational():
     _with_tmp_store(body)
 
 
+def _head_of(journal_bytes):
+    """The head of the last line, computed from the spec (plan 024 "Chain and
+    head"), for entries chained by hand."""
+    h = bytes(32)
+    for line in journal_bytes.splitlines():
+        h = hashlib.sha256(h + line).digest()
+    d = h[:10].hex() + hashlib.sha256(h[:10]).hexdigest()[:4]
+    return "-".join(d[i:i + 4] for i in range(0, 24, 4))
+
+
+_HOSTILE = ({"len": 10 ** 17, "path": "sessions/s1/events.ndjson"},
+            {"len": 1, "path": "sessions/s\u0000x/events.ndjson"},
+            {"len": 1, "path": "sessions/\ud800/events.ndjson"},
+            {"len": 1, "path": "../../outside/events.ndjson"},
+            {"len": 1, "path": "sessions/s1/meta.json"})
+
+
+def test_hostile_entries_never_crash_export_or_verify():
+    def body(t):
+        _seed(t)
+        head, _ = _export()
+        _ok(head)
+        clean = _journal(t).read_bytes()
+        legit = clean.splitlines()[-1]
+        for f in _HOSTILE:
+            f = dict(f, sha256="0" * 64)
+            line = json.dumps({"build": "x", "files": [f], "salt": "0" * 32,
+                               "ts": 1.0, "v": 1}, separators=(",", ":"),
+                              sort_keys=True).encode()
+            _journal(t).write_bytes(clean + line + b"\n")
+            rc, text = _run("export")
+            assert rc == 2 and "[ERROR]" in text and "head:" not in text, (f, text)
+            assert _journal(t).read_bytes() == clean + line + b"\n", f
+            forged = clean + line + b"\n" + legit + b"\n"
+            _journal(t).write_bytes(forged)
+            rc, text = _verify(_head_of(forged))
+            assert rc in (1, 2), (f, text)
+            assert "[ALTERED]" in text or "[ERROR]" in text, (f, text)
+            assert "[OK]" not in text and "not covered by this head:" in text, (f, text)
+        _journal(t).write_bytes(clean)
+        _ok(head)
+    _with_tmp_store(body)
+
+
+def test_large_file_is_hashed_in_chunks():
+    def body(t):
+        _seed(t)
+        p = _events(t, "s1")
+        with open(p, "ab") as fh:
+            fh.write(b'{"pad":"' + b"x" * 20000 + b'"}\n')
+        sizes, real_read = [], os.read
+
+        def spy(fd, n):
+            sizes.append(n)
+            return real_read(fd, n)
+        old_chunk, journal._CHUNK = journal._CHUNK, 4096
+        os.read = spy
+        try:
+            head, _ = _export()
+            _ok(head)
+            assert sizes and max(sizes) <= 4096, max(sizes)
+            data = p.read_bytes()
+            i = data.rindex(b"x")
+            p.write_bytes(data[:i] + b"y" + data[i + 1:])
+            rc, text = _verify(head)
+            assert rc == 1 and "[ALTERED] sessions/s1/events.ndjson: first" in text, text
+            assert max(sizes) <= 4096, max(sizes)
+        finally:
+            os.read = real_read
+            journal._CHUNK = old_chunk
+        old_max, journal._MAX_LEN = journal._MAX_LEN, 10000
+        try:
+            before = _journal(t).read_bytes()
+            rc, text = _run("export")
+            assert rc == 2 and "[ERROR]" in text and "head:" not in text, text
+            assert _journal(t).read_bytes() == before
+        finally:
+            journal._MAX_LEN = old_max
+    _with_tmp_store(body)
+
+
 def test_cli_dispatches_journal_and_help_lists_it():
     def main(*argv):
         buf = io.StringIO()
