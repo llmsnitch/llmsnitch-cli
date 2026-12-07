@@ -48,6 +48,7 @@ CATEGORIES = {
     "watcher_health":         ("24h", "high", "check the watchers: fs-coil digest --show"),
     "unwitnessed_work":       ("24h", "high", "investigate the session; detail: llmsnitch witness"),
     "rule_breach":            ("24h", "high", "review the session; detail: llmsnitch rules"),
+    "check_breach":           ("24h", "high", "review the session's failed calls: llmsnitch show <session>"),
 }
 
 _SURFACE_SECTION = {          # fixed surface -> config-section map
@@ -57,6 +58,7 @@ _SURFACE_SECTION = {          # fixed surface -> config-section map
     "dep-audit":     "notify.dep-audit",
     "hook-witness":  "notify.hook-witness",
     "hook-rules":    "notify.hook-rules",
+    "session-check": "notify.session-check",
 }
 _GLYPH = {"fs-coil-deep": "🦍"}   # default 🐍
 

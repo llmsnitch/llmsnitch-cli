@@ -395,6 +395,21 @@ def test_depaudit_finding_renders_in_section_two():
     _tmp(body)
 
 
+def test_check_breach_renders_in_section_two():
+    """A check_breach row renders under ② with its decision line."""
+    def body(t, d, e):
+        r = row(T0 - H, "check_breach",
+                "abcd1234 tool-fail 50.0% > 15.0% (tools 4, errors 2) /tmp/p",
+                "claude-code:abcd1234")
+        text = _render([r], lookback=[], prior=[])
+        sec2 = text.split("② new")[1].split("③ counts")[0]
+        assert "[HIGH] check_breach" in sec2, sec2
+        assert ("→ action: review the session's failed calls: "
+                "llmsnitch show <session>") in sec2, sec2
+        assert "claude-code:abcd1234 · abcd1234 tool-fail" in sec2, sec2
+    _tmp(body)
+
+
 def test_health_report_missing_meta_is_zero():
     def body(t, d, e):
         h = digest.health_report(T0)         # no store at all

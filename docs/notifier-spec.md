@@ -82,6 +82,7 @@ In scope — all llmsnitch alert surfaces (D02):
 | `fs-coil-light` | fswatch/FSEvents watcher (writes only, no FDA) | user LaunchAgent `com.slav-it.fs-coil` |
 | `fs-coil-deep` | eslogger watcher (reads + writes + execs, needs FDA) | root LaunchDaemon `com.slav-it.llmsnitch` |
 | `config-audit` | `llmsnitch scan` — cold-path config audit over agent artifacts | user, on demand |
+| `session-check` | the Patrol's `check` pass — fail-rate/health gate over sessions that ended since the previous Patrol | daily Patrol (`llmsnitch scan --patrol`) |
 | *(future)* | any new watcher (e.g. proc-eye) calls the same API | — |
 
 > **Retired surfaces (2026-08-27, `.wayfinder/rd-triage/map.md`)**: the
@@ -89,8 +90,9 @@ In scope — all llmsnitch alert surfaces (D02):
 > (agent-strace cost-gate wrapper) surfaces were cleared from the repo —
 > their wrapped upstream binaries are not installed and llmsnitch is the
 > reimplementation. Live copies at `/usr/local/bin/` are inherited by
-> track B. `threshold_breach` remains a reserved category for a future
-> gate emitter.
+> track B. `threshold_breach` remains reserved for a live, edge-triggered
+> gate emitter; the Patrol's after-the-fact `check` pass uses
+> `check_breach` (plan 020).
 
 Config groups `fs-coil-light` and `fs-coil-deep` under one policy section
 `[notify.fs-coil]`; the ledger keeps them distinct in the `surface` field.
@@ -259,7 +261,8 @@ config (D05): config selects and tunes, it never invents categories.
 | `deny_read` | Deep mode: read of a watched path by an unrecognized actor | 5m | high | investigate; rotate the credential if unexpected |
 | `keychain_access` | Deep mode: `security find-generic-password` etc. by a watched process (except when `agent_signed_self_read` matches — predicate `is_signed_self_read(pinfo, path)`, which lives in `fs_coil/agent_registry.py`; `monitor.py` calls it and passes the resulting category) | 5m | high | check which item was read; rotate if unexpected |
 | `threshold_breach` | gate verdict transition (reserved — original wrapper emitters retired 2026-08-27) | edge-triggered (0) | high | review the session; kill the runaway session |
-| `scan_finding` | `llmsnitch scan` finding routed by the config-audit surface. **Quiet by design**: the notify tier is capped at `high` and never pierces cold start — a critical finding is labeled in the subject (`critical <rule_id>: <path>`; other severities carry no label, the alert tier already says `high`), and every finding's full severity lives in the scan's own ledger; `scan --report` is the loud, complete view. info/low findings are `record_only` (no decision) except `drift_*`, which always names one (rebaseline or revert). | 24h | high | review the findings: `llmsnitch scan --report` |
+| `scan_finding` | `llmsnitch scan` finding routed by the config-audit surface. **Quiet by design**: the notify tier is capped at `high` and never pierces cold start — a critical finding is labeled in the subject (`critical <rule_id>: <path>`; other severities carry no label, the alert tier already says `high`), and every finding's full severity lives in the scan's own ledger; `scan --report` is the loud, complete view. info/low findings are `record_only` (no decision) except `drift_*`, which always names one (rebaseline or revert). Only a finding the scan marks NEW (fingerprint not open in any stored scan, or the first scan that re-raises a Waiver) can banner; known findings are `record_only` and stay in the digest and `scan --report` (plan 020). | 24h | high | review the findings: `llmsnitch scan --report` |
+| `check_breach` | The Patrol's check pass finds a session that ended since the previous Patrol over `max_tool_fail_rate` or under `health_floor`. Once per session (state in `check-state.json`); actor bucket `<harness>:<sid8>`; the subject carries only the session prefix, reasons, counts and cwd, never tool input (plan 020). | 24h | high | review the session's failed calls: `llmsnitch show <session>` |
 | `unattested_agent` | The scan finds an un-dossiered agent home: a directory with an agent-home signal (`scanrules.DISCOVERY_*`) outside every registered territory (plan 011). Scan-side category — it routes through `scan_finding` and so is **quiet on cold start**: the first-ever scan lands in ledger + digest + exit code only; the next patrol banners it. | 24h | high | attest or remove — add `.dossiers/<name>.md` to bring it under coverage if you installed it; otherwise remove the directory and rotate any credential it could read |
 
 Windows are expressed as duration strings: integer + `s`/`m`/`h`/`d`.
@@ -533,8 +536,9 @@ what a user *may* write.
 |---|---|
 | `fs-coil-light`, `fs-coil-deep` | `[notify.fs-coil]` |
 | `config-audit` | `[notify.config-audit]` |
+| `session-check` | `[notify.session-check]` |
 
-Only these two section names are consulted; anything else under
+Only these section names are consulted; anything else under
 `[notify.*]` is ignored (so a stray `[notify.fs-coil-light]` has no
 effect). `enabled = false` in a surface section stops that surface's
 *paging* only — its events still ledger; `[notify] enabled = false` does

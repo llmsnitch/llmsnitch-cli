@@ -500,10 +500,11 @@ def test_patrol_closing_line_and_stored_patrol_object():
         assert rc == 0
         assert text.splitlines()[-1] == (
             "patrol: build aaaaaaaaaaaa, scan=0 depaudit=0 witness=0 "
-            "rules=0, exit 0"), text
+            "rules=0 check=0, exit 0"), text
         mp, meta = _last_scan_meta(t)
         assert meta["patrol"] == {
-            "passes": {"scan": 0, "depaudit": 0, "witness": 0, "rules": 0},
+            "passes": {"scan": 0, "depaudit": 0, "witness": 0, "rules": 0,
+                       "check": 0},
             "exit": 0}, meta
         assert meta["build"] == "aaaaaaaaaaaa"
         assert (mp.stat().st_mode & 0o777) == 0o600
@@ -518,10 +519,11 @@ def test_patrol_line_exit_equals_return_value_in_a_breaching_run():
         assert rc == 1, text
         assert text.splitlines()[-1] == (
             "patrol: build aaaaaaaaaaaa, scan=1 depaudit=2 witness=0 "
-            "rules=0, exit 1"), text
+            "rules=0 check=0, exit 1"), text
         mp, meta = _last_scan_meta(t)
         assert meta["patrol"] == {
-            "passes": {"scan": 1, "depaudit": 2, "witness": 0, "rules": 0},
+            "passes": {"scan": 1, "depaudit": 2, "witness": 0, "rules": 0,
+                       "check": 0},
             "exit": 1}, meta
         assert (mp.stat().st_mode & 0o777) == 0o600
     _with_tmp_store(body)
@@ -695,7 +697,7 @@ def test_patrol_closing_line_without_a_build_keeps_its_exit_code():
             rc, text = _scan(t, "--patrol")
         assert rc == 0
         assert text.splitlines()[-1] == (
-            "patrol: build unknown, scan=0 depaudit=0 witness=0 rules=0, exit 0"), text
+            "patrol: build unknown, scan=0 depaudit=0 witness=0 rules=0 check=0, exit 0"), text
         assert _last_scan_meta(t)[1]["patrol"]["exit"] == 0
     _with_tmp_store(body)
 

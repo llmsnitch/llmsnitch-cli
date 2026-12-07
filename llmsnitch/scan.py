@@ -825,6 +825,9 @@ def run_scan(roots=None, rebaseline=False, trigger="manual"):
     started = store.now()
     targets, skipped = discover(roots)
     prev_fps = _previous_fingerprints()
+    latest = _load_latest_scan()   # read before this scan's dir exists
+    was_reraised = {r.get("fingerprint") for r in (latest[1] if latest else ())
+                    if r.get("reraised")}
 
     findings, current, files_scanned = [], {}, 0
     for path, cls, agent in targets:
@@ -869,6 +872,9 @@ def run_scan(roots=None, rebaseline=False, trigger="manual"):
                                  "resolved": True})
 
     _apply_waivers(findings, load_scan_waivers())
+    for f in findings:   # a re-raise is new evidence (CONTEXT.md: Waiver)
+        if f.get("reraised") and f["fingerprint"] not in was_reraised:
+            f["new"] = True
 
     by_sev = {}
     for f in findings:
@@ -909,6 +915,8 @@ def _route_to_notifier(findings):
     finding's own severity travels in the subject and the scan ledger).
     info/low findings carry no decision and are record_only (AGENTS.md
     doctrine) — except drift, which always names one (rebaseline or revert).
+    Only a finding the scan marks NEW can banner: known findings are ledgered
+    record_only (T1209) and stay in the digest and `scan --report`.
     Resolved tombstone rows are bookkeeping, not findings — no rule_id, not
     routed. Waived rows are ledgered record_only (D06). Returns False when
     the notify layer is unavailable, and the caller records that in meta so
@@ -928,7 +936,7 @@ def _route_to_notifier(findings):
             "config-audit", "scan_finding",
             f"{label}{f['rule_id']}: {f['artifact']}",
             actor_bucket=f["agent"],
-            record_only=bool(f.get("waived")) or (
+            record_only=bool(f.get("waived")) or not f.get("new") or (
                 sev in ("info", "low")
                 and not f["rule_id"].startswith("drift_")))
     return True
@@ -1116,17 +1124,20 @@ def cmd_scan(argv, out):
     rc = 1 if breach else 0
     passes = {"scan": rc}
     if a.patrol_run:
-        # The daily patrol carries scan, dep-audit and the hook witness in one
-        # process (T508). Worst verdict wins; a breach (1) in any surface is
-        # never masked by an operational failure (2) in another.
-        from . import bulletin, depaudit, rules, witness
+        # The daily patrol carries scan, dep-audit, the hook witness, house
+        # rules and check in one process (T508). Worst verdict wins; a breach
+        # (1) in any surface is never masked by an operational failure (2)
+        # in another.
+        from . import bulletin, depaudit, gate, rules, witness
         if bulletin.needs_refresh():
             bulletin.refresh(out)   # failure warns; the audit runs on the old cache
         dep_rc = depaudit.cmd_depaudit(["--format", a.fmt], out)
         w_rc = witness.patrol(out)
         r_rc = rules.patrol(out)
-        passes.update(depaudit=dep_rc, witness=w_rc, rules=r_rc)
-        rc = 1 if 1 in (rc, dep_rc, w_rc, r_rc) else max(rc, dep_rc, w_rc, r_rc)
+        c_rc = gate.patrol(out)
+        passes.update(depaudit=dep_rc, witness=w_rc, rules=r_rc, check=c_rc)
+        rcs = (rc, dep_rc, w_rc, r_rc, c_rc)
+        rc = 1 if 1 in rcs else max(rcs)
         meta["patrol"] = {"passes": passes, "exit": rc}
         if not a.report:   # a stored scan is read, never rewritten
             _write_meta(store.base_dir() / "scans" / meta["scan_id"]

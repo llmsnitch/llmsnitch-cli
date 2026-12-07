@@ -268,5 +268,13 @@ def test_rule_breach_category_and_surface_registered():
     assert "hook-rules" in _SURFACE_SECTION, "hook-rules missing from _SURFACE_SECTION"
 
 
+def test_check_breach_category_and_surface_registered():
+    from fs_coil.notify import CATEGORIES, _SURFACE_SECTION
+    assert CATEGORIES["check_breach"][:2] == ("24h", "high")
+    assert "llmsnitch show" in CATEGORIES["check_breach"][2]
+    assert _SURFACE_SECTION["session-check"] == "notify.session-check"
+    assert CATEGORIES["threshold_breach"][:2] == ("0", "high")   # still reserved
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

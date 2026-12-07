@@ -12,6 +12,7 @@ scores 100 (nothing failed).
 import configparser
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -171,8 +172,105 @@ def cmd_check(cfg, out, settings_path=None):
                   f"(range={cfg['range']})\n")
         return EXIT_PASS
     for f in findings:
-        out.write(f"[CRITICAL] session {f['session_id'][:12]}: "
-                  f"{', '.join(f['reasons'])} "
-                  f"(tools {f['tool_calls']}, errors {f['errors']}, "
-                  f"health {f['health']})\n")
+        out.write(_finding_line(f) + "\n")
     return EXIT_BREACH
+
+
+def _finding_line(f):
+    return (f"[CRITICAL] session {f['session_id'][:12]}: "
+            f"{', '.join(f['reasons'])} "
+            f"(tools {f['tool_calls']}, errors {f['errors']}, "
+            f"health {f['health']})")
+
+
+# -- the Patrol's check pass (plan 020) ----------------------------------------
+
+STATE_FILE = "check-state.json"
+SEED_WINDOW = 24 * 3600   # first run: one Patrol interval, no backfill
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _load_state():
+    """(since, routed): since is None on a first run or unreadable state."""
+    try:
+        raw = json.loads((store.base_dir() / STATE_FILE).read_text())
+    except Exception:   # noqa: BLE001 — missing, corrupt: first run
+        return None, {}
+    if not isinstance(raw, dict):
+        return None, {}
+    r = raw.get("routed")
+    routed = {k: v for k, v in r.items() if isinstance(k, str)} \
+        if isinstance(r, dict) else {}
+    return (raw["since"] if _num(raw.get("since")) else None), routed
+
+
+def _save_state(since, routed):
+    p = store.base_dir() / STATE_FILE
+    store._mkdir_private(p.parent)
+    tmp = p.with_name(p.name + ".tmp")
+    fd = store._open_private(tmp, os.O_WRONLY | os.O_TRUNC)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps({"since": since, "routed": routed},
+                            indent=1, sort_keys=True))
+    store._chmod_private(tmp)
+    os.replace(str(tmp), str(p))
+    store._chmod_private(p)
+
+
+def patrol(out):
+    """The Patrol's fifth pass: judge sessions that ended since the previous
+    Patrol against the `check` thresholds and route each breaching session
+    once through notify (category check_breach, surface session-check).
+    0 pass / 1 breach / 2 operational; never raises."""
+    try:
+        return _patrol(out)
+    except Exception as e:   # noqa: BLE001 — one broken pass never stops the rest
+        out.write(f"[ERROR] check: patrol failed ({type(e).__name__})\n")
+        return EXIT_OPERATIONAL
+
+
+def _patrol(out):
+    started = time.time()
+    since, routed = _load_state()
+    if since is None or since > started:
+        since = started - SEED_WINDOW
+    try:
+        ids = [sid for sid, _ in store.list_sessions()]
+    except FileNotFoundError:   # no session recorded yet: an idle day
+        ids = []
+    window = []
+    for s in map(store.summarize, ids):
+        if _num(s["ended_at"]) and s["ended_at"] >= since:
+            window.append(s)
+    calls = sum(s["tool_calls"] for s in window)
+    out.write(f"check: {len(window)} session(s) ended since "
+              f"{datetime.fromtimestamp(since):%Y-%m-%d %H:%M}, "
+              f"{calls} tool call(s)\n")
+    if calls == 0:
+        out.write("partial — no tool calls judged\n")
+    findings = evaluate(load_cfg(), window)[1]
+    for f in findings:
+        out.write(_finding_line(f) + "\n")
+    if not findings:
+        out.write(f"[OK] {len(window)} session(s) under thresholds\n")
+    code = EXIT_BREACH if findings else EXIT_PASS
+    try:
+        from fs_coil import notify as fs_notify
+    except Exception:   # noqa: BLE001 — unsaved state: next Patrol judges again
+        return code
+    by_sid = {s["session_id"]: s for s in window}
+    for f in findings:
+        sid = f["session_id"]
+        if sid in routed:
+            continue
+        s = by_sid[sid]
+        subject = (f"{sid[:8]} {', '.join(f['reasons'])} "
+                   f"(tools {f['tool_calls']}, errors {f['errors']}) {s['cwd']}")
+        fs_notify.notify("session-check", "check_breach", subject,
+                         actor_bucket=f"{s['harness']}:{sid[:8]}")
+        routed[sid] = started
+    _save_state(started, routed)
+    return code
