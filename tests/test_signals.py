@@ -765,11 +765,14 @@ def test_window_end_cannot_leak_a_partial_credential():
         hook.handle("PreToolUse", _payload("PreToolUse", sid="edge", tool_name="Write",
                                            tool_input={"file_path": "/p/e", "content": edge}))
         # a string longer than the whole-string window, where the window's end
-        # does fall inside the kept text: an unclosed quote is dropped
-        head = "s​k-" + "b" * 20 + " " + "x" * 100 + "\n"
+        # does fall inside the kept text (a long token redacts to ten
+        # characters): an unclosed quote is dropped
+        head = "s\u200bk-" + "b" * 20 + " " + "x" * 100 + "\n"
         start = 'DB_PASSWORD="hunter two'
-        big = (head + "​" * (hook._WHOLE - len(head) - len(start)) + start
+        fill = hook._WHOLE - len(hook._canonical(head)) - len(start) - 5
+        big = (head + " sk-" + "b" * fill + " " + start
                + ' words here and more"' + "z" * 100)
+        assert big.index(start) - len(head) - 5 == fill, "fixture drifted"
         hook.handle("PreToolUse", _payload("PreToolUse", sid="big", tool_name="Write",
                                            tool_input={"file_path": "/p/b", "content": big}))
         for sid, n in (("s1", len(content)), ("edge", len(edge)), ("big", len(big))):
@@ -831,6 +834,73 @@ def test_hook_survives_deeply_nested_json():
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                     rc = hook.handle("PreToolUse", io.StringIO(text))
                 assert rc == 0 and buf.getvalue() == ""
+    _with_tmp_store(body)
+
+
+def test_adversarial_large_inputs_stay_inside_the_hook_budget():
+    import contextlib
+    import time
+    # CPU time, not wall time: the budget is about the hook's own work, and a
+    # busy machine must not fail it.
+    M = 1 << 20
+
+    def fit(unit, n):
+        return (unit * (n // len(unit) + 1))[:n]
+    units = {"fdfa": ("\ufdfa", 4, M // 2),
+             "password": ("--password x ", 6, M),
+             "prose": ("the api key and the token were rotated last week. ", 6, M)}
+
+    def median(sid, tool_input):
+        payload = json.dumps({"session_id": sid, "tool_name": "Write",
+                              "tool_input": tool_input}, ensure_ascii=False)
+        times = []
+        for _ in range(3):
+            t0 = time.process_time()
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
+            times.append(time.process_time() - t0)
+        return sorted(times)[1], len(payload.encode())
+
+    def body(t):
+        for name, (unit, n, size) in units.items():
+            one, _ = median("one-" + name, {"content": fit(unit, M)})
+            assert one < 0.05, (name, one)
+            many, nbytes = median("many-" + name, [fit(unit, size) for _ in range(n)])
+            assert nbytes > 6_000_000, (name, nbytes)
+            assert many < 0.5, (name, many)
+    _with_tmp_store(body)
+
+
+def test_strings_past_the_scrub_budget_keep_a_redacted_start():
+    def body(t):
+        # the same string redacted with a full window and with a spent budget:
+        # its long token redacts to ten characters, so only the small window
+        # ends inside the kept text, where the guard trims it
+        probe = ("z" * 500 + " sk-" + "b" * 5000 + " tail words " + "q" * 100_000)
+        fresh = hook.clean_input([probe])[0][0]
+        assert "tail words" in fresh and fresh.startswith("z" * 500), fresh[:40]
+        pad = ["x" * 100_000 for _ in range(9)]
+        later = [
+            "run --password hunter2 " + "y" * 20_000,
+            "A" * 1990 + "ghp_" + "a1B2c3D4e5" * 4 + " " + "z" * 9000,
+            "g" + "\u200b".join("hp_" + "a1B2c3D4e5" * 4) + " " + "w" * 9000,
+            probe,
+        ]
+        tool_input = {"files": pad + later}
+        cleaned, cuts = hook.clean_input(tool_input)
+        got = cleaned["files"][len(pad):]
+        for i, (raw, kept) in enumerate(zip(later, got)):
+            assert kept.strip(), ("stored blank", i)
+            assert cuts[f"files.{len(pad) + i}"] == len(raw), (i, cuts)
+            assert "hunter2" not in kept and "ghp_a1B2" not in kept, (i, kept[:60])
+            assert len(kept) <= hook._MAX_STR
+        assert got[0].startswith("run --password <redacted>")
+        assert got[3] == "z" * 500, got[3][-40:]          # small window, guard applied
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Write",
+                                           tool_input=tool_input))
+        raw_row, ev = _one_row(t)
+        assert "hunter2" not in raw_row and "ghp_a1B2" not in raw_row
+        assert ev["cut"][f"input.files.{len(pad)}"] == len(later[0])
     _with_tmp_store(body)
 
 

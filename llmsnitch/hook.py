@@ -38,9 +38,14 @@ _SECRET = re.compile(
 # without one predates cut marks.
 _MAX_STR = 2000
 # A string is redacted whole, then cut to its cap, so no credential is split
-# by the cut. Only past this many characters is the redaction window itself
-# truncated (the hook must stay cheap on absurd input).
-_WHOLE = 1 << 20
+# by the cut. Only past this many characters, measured after folding, is the
+# redaction window itself truncated (the hook must stay cheap on absurd input).
+_WHOLE = 1 << 16
+# One call's strings share this many scanned characters at the full window.
+# Once it is spent a later string still keeps its redacted start: it gets this
+# smaller window, never a blank, so padding cannot push a command out of sight.
+_BUDGET = 1 << 19
+_SMALL = 1 << 12
 
 # Credential shapes beyond _SECRET, redacted in the same places. Kept apart
 # from _SECRET because scan.py embeds _SECRET to judge config files at rest,
@@ -122,11 +127,32 @@ def _canonical(s):
     return unicodedata.normalize("NFKC", s)
 
 
-def _redact(obj, cap):
-    """(kept text, text was lost) for one string."""
+def _window_end(obj, limit):
+    """(raw end, characters scanned) of the redaction window: the raw position
+    where the folded view first reaches limit characters. NFKC turns one
+    character into at most 18 (U+FDFA), so each folded step stays near the
+    limit; invisibles fold to nothing, so padding cannot push text out."""
+    if obj[:limit].isascii():
+        end = min(len(obj), limit)
+        return end, end
+    end = got = 0
+    while end < len(obj) and got < limit:
+        step = (limit - got) // 18 + 1
+        got += len(_canonical(obj[end:end + step]))
+        end += step
+    return min(end, len(obj)), max(end, got)
+
+
+def _redact(obj, cap, budget=None):
+    """(kept text, text was lost) for one string. budget, a one-item list, is
+    the call's remaining scan allowance: spent, the window shrinks to _SMALL."""
     # Redact the whole string first, cut second: a secret straddling the cut
     # is matched in full before the truncation, so it leaves no fragment.
-    s = obj[:_WHOLE]
+    limit = _WHOLE if budget is None or budget[0] > 0 else _SMALL
+    end, spent = _window_end(obj, limit)
+    if budget is not None:
+        budget[0] -= spent
+    s = obj[:end]
     truncated = len(obj) > len(s)
     red = None
     canon = _canonical(s)
@@ -159,41 +185,43 @@ def _is_credential(v):
     return isinstance(v, list) and any(isinstance(x, str) and len(x) >= 4 for x in v)
 
 
-def _redact_whole(v, path, cap, cuts, depth):
+def _redact_whole(v, path, cap, cuts, depth, budget):
     """A credential value stored as <redacted>. One that is longer than the cap
     is still marked cut with its original length: what it was is not kept."""
     if depth > 6:
         return "<deep>"
     if isinstance(v, list):
-        return [_redact_whole(x, path + (str(i),), cap, cuts, depth + 1) if _is_credential(x)
-                else _walk(x, cap, path + (str(i),), cuts, depth + 1)
+        return [_redact_whole(x, path + (str(i),), cap, cuts, depth + 1, budget)
+                if _is_credential(x)
+                else _walk(x, cap, path + (str(i),), cuts, depth + 1, budget)
                 for i, x in enumerate(v[:50])]
     if cuts is not None and len(v) > cap:
         cuts[".".join(path)] = len(v)
     return "<redacted>"
 
 
-def _walk(obj, cap, path, cuts, depth=0):
+def _walk(obj, cap, path, cuts, depth=0, budget=None):
     """Redacted copy of obj, every string held to cap. When cuts is a dict,
-    each string that lost text is recorded in it under its dotted path."""
+    each string that lost text is recorded in it under its dotted path. budget
+    is the call's shared scan allowance (see _redact)."""
     if depth > 6:
         return "<deep>"
     if isinstance(obj, str):
-        red, lost = _redact(obj, cap)
+        red, lost = _redact(obj, cap, budget)
         if cuts is not None and lost:
             cuts[".".join(path)] = len(obj)
         return red
     if isinstance(obj, dict):
         out = {}
         for k, v in list(obj.items())[:50]:
-            key = _walk(str(k), 100, path, None, depth + 1)
+            key = _walk(str(k), 100, path, None, depth + 1, budget)
             if _CRED_KEY.search(key) and _is_credential(v):
-                out[key] = _redact_whole(v, path + (key,), cap, cuts, depth + 1)
+                out[key] = _redact_whole(v, path + (key,), cap, cuts, depth + 1, budget)
             else:
-                out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
+                out[key] = _walk(v, cap, path + (key,), cuts, depth + 1, budget)
         return out
     if isinstance(obj, list):
-        return [_walk(v, cap, path + (str(i),), cuts, depth + 1)
+        return [_walk(v, cap, path + (str(i),), cuts, depth + 1, budget)
                 for i, v in enumerate(obj[:50])]
     return obj
 
@@ -209,7 +237,7 @@ def clean_input(obj):
     lost text (stored dict key or list index per segment, "" for a top-level
     string) to its original length."""
     cuts = {}
-    return _walk(obj, _MAX_STR, (), cuts), cuts
+    return _walk(obj, _MAX_STR, (), cuts, 0, [_BUDGET]), cuts
 
 
 def _excerpt(s, cap=400):

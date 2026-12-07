@@ -877,6 +877,46 @@ def test_zero_width_padding_cannot_hide_a_cut_command():
     _with_tmp_store(body)
 
 
+def test_budget_padding_cannot_hide_a_command_from_rules():
+    from llmsnitch import hook, store
+    # built from pieces: a local validator blocks this phrase on a command line
+    push = "git " + "push " + "--" + "force" + " origin main # "
+    zw = "\u200b"
+
+    def body(t):
+        limits = []
+        real = hook._window_end
+        hook._window_end = lambda obj, limit: (limits.append(limit), real(obj, limit))[1]
+        try:
+            n = 0
+            for order in ("pad first", "command first"):
+                for tag, cmd in (("plain", push + "x" * 50_000),
+                                 ("fake", push + "s" + zw + "k-" + "b" * 20 + zw * 3000 + "x" * 50_000)):
+                    n += 1
+                    pad = {"description": "d" * 3_000_000}
+                    pad.update({f"note{i}": "n" * 100_000 for i in range(9)})
+                    tool_input = ({**pad, "command": cmd} if order == "pad first"
+                                  else {"command": cmd, **pad})
+                    sid = f"{order}-{tag}".replace(" ", "-")
+                    limits.clear()
+                    hook.handle("PreToolUse", _payload("PreToolUse", sid=sid, tool_name="Bash",
+                                                       tool_use_id=sid, tool_input=tool_input))
+                    hook.handle("PostToolUse", _payload("PostToolUse", sid=sid, tool_name="Bash",
+                                                        tool_use_id=sid,
+                                                        tool_response={"stdout": ""}))
+                    (ev,) = [e for e in store.iter_events(sid) if e["event"] == "PreToolUse"]
+                    assert ev["input"]["command"].startswith(push[:-2]), (sid, ev["input"]["command"][:60])
+                    if tag == "plain":   # padding folded away by a redaction loses no text
+                        assert ev["cut"].get("input.command") == len(cmd), (sid, ev["cut"])
+                    if order == "pad first":
+                        assert hook._SMALL in limits, (sid, "budget was never spent")
+        finally:
+            hook._window_end = real
+        rc, text = _rules()
+        assert rc == 1 and text.count("force-push ran") == n, text
+    _with_tmp_store(body)
+
+
 def test_rules_cut_line_never_overstates_what_was_checked():
     from llmsnitch import hook, store
     def body(t):

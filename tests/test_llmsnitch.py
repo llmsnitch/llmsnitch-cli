@@ -791,15 +791,17 @@ def test_clean_keeps_2000_cap_for_other_callers():
 
 
 def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
-    """Only a string longer than the redaction window (_WHOLE) is truncated
-    before redaction. Invisibles shrink the folded view below the cap, so the
-    window's end lands inside the kept text; a token cut by that end must not
-    be stored as a fragment."""
+    """Only a string longer than the redaction window (_WHOLE folded characters)
+    is truncated before redaction. A long token redacts to ten characters, so
+    the window's end lands inside the kept text; a token cut by that end must
+    not be stored as a fragment."""
+    from llmsnitch import hook
     from llmsnitch.hook import _WHOLE, clean_input
     head = "s\u200bk-" + "b" * 20 + " " + "x" * 600    # secret visible only folded
-    mid = "\u200b" * (_WHOLE - 19 - len(head))
+    fill = _WHOLE - 19 - len(hook._canonical(head)) - 5
+    mid = " sk-" + "b" * fill + " "
     s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
-    assert s.find("AKIA") == _WHOLE - 19, "fixture drifted"
+    assert s.find("AKIA") == len(head) + len(mid), "fixture drifted"
     out, cuts = clean_input(s)
     assert "<redacted>" in out and "sk-" not in out
     assert "AKIAAAAA" not in out, out[-40:]
