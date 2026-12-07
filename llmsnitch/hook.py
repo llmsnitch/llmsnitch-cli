@@ -118,8 +118,6 @@ def handle(event_name, stdin=None):
         if tool:
             ev["tool"] = str(tool)[:100]
 
-        # Subagent attribution: present only when the payload carries agent_id.
-        # Main-thread rows carry no agent_id key (contract §2).
         agent_id = payload.get("agent_id")
         if agent_id:
             ev["agent_id"] = _clean(str(agent_id))[:100]
@@ -127,7 +125,6 @@ def handle(event_name, stdin=None):
             if agent_type:
                 ev["agent_type"] = _clean(str(agent_type))[:100]
 
-        # Tool call ID: correlates Pre/Post/Failure/Denied rows.
         tuid = payload.get("tool_use_id")
         if tuid:
             ev["tool_use_id"] = _clean(str(tuid))[:100]
@@ -152,7 +149,6 @@ def handle(event_name, stdin=None):
         elif event_name == "PermissionDenied":
             ev["reason"] = _clean(str(payload.get("reason") or ""))[:400]
         elif event_name == "SubagentStop":
-            # agent_id/agent_type already added above (top-level payload fields).
             tp = payload.get("agent_transcript_path")
             if tp:
                 totals = transcript.usage_from_transcript(tp)
@@ -161,8 +157,7 @@ def handle(event_name, stdin=None):
                     ev["cost_usd"] = cost
                     ev["tokens"] = tokens
                     ev["models"] = sorted(totals)
-            # Do NOT write meta.json here — concurrent subagents would race a
-            # read-modify-write. Each subagent appends its own row instead.
+            # append-only: concurrent subagents would race a meta.json rewrite
         elif event_name == "Stop":
             _finalize(sid, payload)
 

@@ -500,5 +500,30 @@ def test_redos():
     assert time.time() - t0 < 1.0, "pathological command too slow"
 
 
+
+def test_flag_matches_stay_inside_one_command():
+    """Flags belonging to a later command or embedded in a word never match."""
+    R = rules.load_rules("/nonexistent/config")
+    def hits(cmd):
+        return [b["rule"] for b in rules.check_events(
+            R, [{"ts": 1.0, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}])]
+    assert hits("rm notes.txt && tar -xf a.tar -r") == [], hits("rm notes.txt && tar -xf a.tar -r")
+    assert hits("rm -r my-file") == [], "-file is part of a word, not a flag"
+    assert hits("git push origin feature-f") == []
+    assert hits("git clean -n some-file") == []
+    assert hits("git reset HEAD~1; echo --hard") == []
+    assert hits("rm --recursive --force build") == ["rm-rf"]
+    assert hits("git clean --force -d") == ["git-clean-force"]
+
+
+def test_user_severity_is_case_folded():
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        cfg = os.path.join(td, "config")
+        with open(cfg, "w") as f:
+            f.write("[rule.loud]\npattern = make\\s+deploy\nseverity = HIGH\n")
+        eff = {r["id"]: r for r in rules.load_rules(cfg)}
+        assert eff["loud"]["severity"] == "high", eff["loud"]
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

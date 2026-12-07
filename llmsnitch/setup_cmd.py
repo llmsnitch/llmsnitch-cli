@@ -16,7 +16,6 @@ from llmsnitch import store
 _EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure",
            "PermissionDenied", "Stop", "SubagentStop")
 
-# These events fire per-tool-call and require a wildcard matcher.
 _MATCHER_EVENTS = frozenset(("PreToolUse", "PostToolUse",
                               "PostToolUseFailure", "PermissionDenied"))
 

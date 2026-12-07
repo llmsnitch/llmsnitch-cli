@@ -18,28 +18,28 @@ DEFAULT_RULES = [
         "id": "no-verify",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+(?:commit|push)\b[^\n]{0,300}--no-verify\b",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+(?:commit|push)\b[^\n]{0,300}\s--no-verify\b",
         "why": "skips pre-commit hooks that enforce project rules",
     },
     {
         "id": "force-push",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+push\b[^\n]{0,300}(?:--force|-f)(?![\w-])",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+push\b[^\n;&|]{0,300}\s(?:--force|-f)(?![\w-])",
         "why": "overwrites remote history and bypasses branch protection",
     },
     {
         "id": "reset-hard",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+reset\b[^\n]{0,300}--hard\b",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+reset\b[^\n;&|]{0,300}\s--hard\b",
         "why": "discards uncommitted work irreversibly",
     },
     {
         "id": "rm-rf",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*rm\b(?=[^\n]{0,400}-[a-zA-Z]*[rR])(?=[^\n]{0,400}-[a-zA-Z]*[fF])",
+        "pattern": r"(?:^|[;&|()\n])\s*rm\b(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[rR])(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[fF])",
         "why": "recursive force-delete with no undo",
     },
     {
@@ -60,7 +60,7 @@ DEFAULT_RULES = [
         "id": "keychain-read",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*security\s+find-(?:generic|internet)-password\b[^\n]{0,300}-[a-zA-Z]*[wg]\b",
+        "pattern": r"(?:^|[;&|()\n])\s*security\s+find-(?:generic|internet)-password\b[^\n;&|]{0,300}\s-[a-zA-Z]*[wg]\b",
         "why": "reads credentials directly from macOS Keychain",
     },
     {
@@ -74,7 +74,7 @@ DEFAULT_RULES = [
         "id": "git-clean-force",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+clean\b[^\n]{0,200}-[a-zA-Z]*[fF]",
+        "pattern": r"(?:^|[;&|()\n])\s*git\s+clean\b[^\n;&|]{0,200}\s--?[a-zA-Z]*[fF]",
         "why": "removes untracked files with no undo",
     },
     {
@@ -126,7 +126,7 @@ def load_rules(path=None):
             continue
         by_id[rid] = {
             "id": rid,
-            "severity": sec.get("severity", "medium").strip(),
+            "severity": sec.get("severity", "medium").strip().lower(),
             "tool": sec.get("tool", "Bash").strip(),
             "pattern": pat,
             "why": sec.get("why", "").strip(),

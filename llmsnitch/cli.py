@@ -97,7 +97,7 @@ def cmd_list(out, argv=()):
         summaries.append((sid, s))
 
     if not summaries:
-        out.write("no sessions recorded yet — run `llmsnitch setup`\n")
+        out.write("no sessions match the filter\n")
         return 0
 
     cfg = gate.load_cfg()
