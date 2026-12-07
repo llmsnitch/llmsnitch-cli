@@ -82,7 +82,7 @@ def _ingested(d):
     if any(d.name.startswith(n + "-") for n in harness.HARNESSES):
         return True
     try:
-        m = json.loads((d / "meta.json").read_text())
+        m = json.loads(_read(d / "meta.json") or b"null")   # never blocks on a FIFO
     except (OSError, ValueError, RecursionError):
         return False
     return isinstance(m, dict) and "harness" in m and m["harness"] != "claude-code"
@@ -128,19 +128,48 @@ def _covered_files():
     return files, ingested, eventless
 
 
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+def _entry(line):
+    """(ts, [(path, len, sha256)]) of one export line, or None if its shape
+    is wrong. Paths must stay one directory below sessions/."""
+    try:
+        e = json.loads(line)
+        ts, files = e["ts"], e["files"]
+        claims = [(f["path"], f["len"], f["sha256"]) for f in files]
+    except (ValueError, RecursionError, KeyError, TypeError):
+        return None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    for path, n, sha in claims:
+        parts = path.split("/") if isinstance(path, str) else []
+        if (len(parts) != 3 or parts[0] != "sessions" or parts[2] != "events.ndjson"
+                or parts[1] in ("", ".", "..") or isinstance(n, bool)
+                or not isinstance(n, int) or n < 0
+                or not isinstance(sha, str) or not _SHA.fullmatch(sha)):
+            return None
+    return ts, claims
+
+
 def export(out):
     p = _path()
     try:
         store._mkdir_private(store.base_dir())
         fd = store._open_private(p, os.O_RDWR | os.O_APPEND)
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"{p} is not a regular file")
             fcntl.flock(fd, fcntl.LOCK_EX)   # released by close
             with os.fdopen(fd, "rb", closefd=False) as f:
                 data = f.read()
-            if data and not data.endswith(b"\n"):
-                out.write(f"[ERROR] journal: {p} ends mid-line; not appending to a "
-                          "cut-off entry — inspect it, or start a new journal "
-                          "(docs/journal.md)\n")
+            bad = next((i for i, x in enumerate(_lines(data), 1) if _entry(x) is None), 0)
+            why = ("it ends mid-line" if data and not data.endswith(b"\n") else
+                   f"entry {bad} is unreadable" if bad else None)
+            if why:
+                out.write(f"[ERROR] journal: not appending to {p}: {why}, so no head "
+                          "chained after it could verify — inspect it, or start a new "
+                          "journal (docs/journal.md)\n")
                 return gate.EXIT_OPERATIONAL
             files, ingested, eventless = _covered_files()
             entry = {"build": llmsnitch.build_id(), "files": files,
@@ -167,30 +196,6 @@ def export(out):
               "this machine proves nothing: whatever can edit the Record can edit it too.\n"
               f"Later: llmsnitch journal verify {head}\n")
     return gate.EXIT_PASS
-
-
-_SHA = re.compile(r"[0-9a-f]{64}")
-
-
-def _entry(line):
-    """(ts, [(path, len, sha256)]) of one export line, or None if its shape
-    is wrong. Paths must stay one directory below sessions/."""
-    try:
-        e = json.loads(line)
-        ts, files = e["ts"], e["files"]
-        claims = [(f["path"], f["len"], f["sha256"]) for f in files]
-    except (ValueError, RecursionError, KeyError, TypeError):
-        return None
-    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
-        return None
-    for path, n, sha in claims:
-        parts = path.split("/") if isinstance(path, str) else []
-        if (len(parts) != 3 or parts[0] != "sessions" or parts[2] != "events.ndjson"
-                or parts[1] in ("", ".", "..") or isinstance(n, bool)
-                or not isinstance(n, int) or n < 0
-                or not isinstance(sha, str) or not _SHA.fullmatch(sha)):
-            return None
-    return ts, claims
 
 
 def _shown(path):
@@ -284,7 +289,6 @@ def verify(text, out):
             out.write(f"[ALTERED] {_shown(path)}: missing (covered by export {i}, "
                       f"{_fmt(stamps[i - 1])})\n")
             continue
-        grown += len(have) > top
         for n, sha, i in want:
             if len(have) < n:
                 msg = f"shorter than at export {i} ({len(have):,} of {n:,} bytes)"
@@ -295,6 +299,8 @@ def verify(text, out):
             altered += 1
             out.write(f"[ALTERED] {_shown(path)}: {msg}\n")
             break
+        else:
+            grown += len(have) > top
     when = _fmt(stamps[-1])
     if altered:
         out.write(f"[ALTERED] {altered} of {len(claims)} covered file(s) no longer match "

@@ -43,8 +43,9 @@ store): for every hook-recorded `sessions/<id>/events.ndjson`, its byte length
 and the SHA-256 of those bytes, plus the build, the time and a fresh random
 salt. Each line is chained to the one before. Export never touches the hook
 hot path; capture is exactly as fast as before. It refuses (exit 2) to append
-to a journal whose last line is cut off, and two exports at once are
-serialised by a lock.
+to a journal whose last line is cut off or holds an unreadable entry (no head
+chained after it could verify), and two exports at once are serialised by a
+lock.
 
 ### Verify
 
