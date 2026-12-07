@@ -8,6 +8,7 @@ Run: python3 tests/test_drift_carry_forward.py
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -76,6 +77,41 @@ def test_changed_bump_says_changed_and_added():
                                              "drift_changed"], drift
             assert "/2.0.0/" in drift[0][1] and "/n/" in drift[0][1], drift
             assert "/2.0.0/" in drift[1][1] and "/s/" in drift[1][1], drift
+        (t / "empty").mkdir()
+        _as_home(t, inner)
+    with_tmp(body, store=True)
+
+
+def test_bump_pairs_against_live_versions_too():
+    """gate-1101 probe l: with two live installs, replacing one with a
+    version identical to the STILL-LIVE other carries forward silently
+    instead of paging a false HIGH drift_changed."""
+    def body(t, delivered, errors):
+        def inner():
+            os.chdir(t / "empty")
+            cache = t / ".claude" / "plugins" / "cache" / "mkt" / "plug"
+
+            def ver(v):
+                s = cache / v / "skills" / "s"
+                s.mkdir(parents=True)
+                (s / "SKILL.md").write_text("---\nname: s\n---\nsame\n")
+
+            def install(*vers):
+                (t / ".claude" / "plugins" /
+                 "installed_plugins.json").write_text(json.dumps(
+                     {"plugins": {"plug@mkt": [
+                         {"installPath": str(cache / v)} for v in vers]}}))
+            ver("1.0.0")
+            ver("2.0.0")
+            install("1.0.0", "2.0.0")
+            assert _drift_rows() == []
+            shutil.rmtree(cache / "1.0.0")
+            ver("3.0.0")
+            install("2.0.0", "3.0.0")
+            assert _drift_rows() == []
+            b = _baseline()
+            assert not [k for k in b if "/1.0.0/" in k], sorted(b)
+            assert [k for k in b if "/3.0.0/" in k], sorted(b)
         (t / "empty").mkdir()
         _as_home(t, inner)
     with_tmp(body, store=True)

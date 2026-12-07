@@ -539,8 +539,8 @@ def _carry_forward(baseline, current):
             slot = _cache_slot(key.split("\x1f", 1)[1])
             if not slot or slot[0] != plug or key in baseline:
                 continue
-            match = [m[(cls, slot[2])] for m in old.values()
-                     if (cls, slot[2]) in m]
+            match = [m[(cls, slot[2])] for m in base[plug].values()
+                     if (cls, slot[2]) in m]   # any prior version, live too
             hit = next((e for _, e in match if e.get("sha256") == sha),
                        match[0][1] if match else None)
             if hit:
