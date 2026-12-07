@@ -116,6 +116,13 @@ ingestion parses them after the fact — the universal capture mode, requiring
 no hook install and leaving the harness unmodified.
 _Avoid_: transcript sweep, log scraping
 
+**Record**:
+What llmsnitch has stored about what agents did on this host: each session's
+hook-recorded events plus whatever was ledger-ingested for it. The thing the
+operator reads afterward and a reviewer cites. Scan results, the **Bulletin**
+cache and the notify ledger (**Cold trail**) are not the Record.
+_Avoid_: log, trace, audit trail, history
+
 **Signal set**:
 The closed per-session list every adapter must produce: model ids, token
 counts per model, session start/end, cwd/project, error count. Anything
@@ -237,3 +244,10 @@ itself. Needs two accounts of one session, so it exists only for harnesses
 that have both a hook record and a Ledger; where the Ledger is the only
 account, there is nothing to compare.
 _Avoid_: rogue agent, gap, missing events, witness file
+
+**Partial verdict**:
+A verdict or rate whose inputs lacked a kind of evidence for some or all of
+the span it covers: failures before failure capture began, a harness whose
+error count has never been observed non-zero, a gate that judged zero calls.
+Always printed with what was missing.
+_Avoid_: gap, blind spot, incomplete, degraded
