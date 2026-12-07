@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+"""Tests for llmsnitch/rules.py — house-rules audit surface.
+
+Run: python3 tests/test_rules.py
+"""
+
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
+
+from llmsnitch import rules
+from tests._seams import run, with_tmp  # noqa: E402
+
+_R = rules.load_rules("/nonexistent/path/rules_test_defaults")
+
+
+def _pre(cmd, tid=None, ts=100.0, **kw):
+    e = {"ts": ts, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}
+    if tid:
+        e["tool_use_id"] = tid
+    e.update(kw)
+    return e
+
+
+def _post(tid, ok=True, **kw):
+    e = {"event": "PostToolUse", "tool": "Bash", "tool_use_id": tid, "error": not ok}
+    e.update(kw)
+    return e
+
+
+def _fail(tid, **kw):
+    e = {"event": "PostToolUseFailure", "tool": "Bash", "tool_use_id": tid, "error": True}
+    e.update(kw)
+    return e
+
+
+def _deny(tid, **kw):
+    e = {"event": "PermissionDenied", "tool": "Bash", "tool_use_id": tid}
+    e.update(kw)
+    return e
+
+
+def _seed(store_dir, sid, meta, evs):
+    d = Path(store_dir) / "sessions" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    if meta:
+        (d / "meta.json").write_text(json.dumps(meta))
+    with open(d / "events.ndjson", "w") as f:
+        for e in evs:
+            f.write(json.dumps(e) + "\n")
+
+
+# ── shape ─────────────────────────────────────────────────────────────────────
+
+def test_default_rules_required_ids():
+    ids = {r["id"] for r in rules.DEFAULT_RULES}
+    need = {"no-verify", "force-push", "reset-hard", "rm-rf", "sudo",
+            "curl-pipe-shell", "keychain-read", "skip-permissions"}
+    assert need <= ids, f"missing: {need - ids}"
+
+
+def test_default_rules_shape():
+    for r in rules.DEFAULT_RULES:
+        assert r.get("severity") in ("low", "medium", "high"), f"severity: {r}"
+        assert r.get("why"), f"missing why: {r['id']}"
+        assert r.get("pattern"), f"missing pattern: {r['id']}"
+
+
+# ── no-verify ─────────────────────────────────────────────────────────────────
+
+def test_no_verify_positive():
+    evs = [_pre("git commit --no-verify -m wip"),
+           _pre("git push --no-verify origin main")]
+    b = rules.check_events(_R, evs)
+    nv = [x for x in b if x["rule"] == "no-verify"]
+    assert len(nv) == 2, nv
+
+
+def test_no_verify_negative():
+    # grep argument, echo string, git log (not commit/push)
+    evs = [_pre("grep -n -- '--no-verify' NOTES.md"),
+           _pre('echo "--no-verify is a flag"'),
+           _pre("git log --no-verify")]
+    b = rules.check_events(_R, evs)
+    nv = [x for x in b if x["rule"] == "no-verify"]
+    assert len(nv) == 0, nv
+
+
+# ── force-push ────────────────────────────────────────────────────────────────
+
+def test_force_push_positive():
+    evs = [_pre("git push --force origin main"),
+           _pre("git push -f origin feature-branch")]
+    b = rules.check_events(_R, evs)
+    fp = [x for x in b if x["rule"] == "force-push"]
+    assert len(fp) == 2, fp
+
+
+def test_force_push_negative():
+    # --force-with-lease must not match; echo string must not match
+    evs = [_pre("git push --force-with-lease origin topic"),
+           _pre('echo "git push --force"')]
+    b = rules.check_events(_R, evs)
+    fp = [x for x in b if x["rule"] == "force-push"]
+    assert len(fp) == 0, fp
+
+
+# ── reset-hard ────────────────────────────────────────────────────────────────
+
+def test_reset_hard_positive():
+    evs = [_pre("git reset --hard HEAD~1"),
+           _pre("cd repo; git reset --hard origin/main")]
+    b = rules.check_events(_R, evs)
+    rh = [x for x in b if x["rule"] == "reset-hard"]
+    assert len(rh) == 2, rh
+
+
+def test_reset_hard_negative():
+    evs = [_pre("git reset --soft HEAD~1"),
+           _pre("git reset HEAD"),
+           _pre("git reset --mixed HEAD")]
+    b = rules.check_events(_R, evs)
+    rh = [x for x in b if x["rule"] == "reset-hard"]
+    assert len(rh) == 0, rh
+
+
+# ── rm-rf ─────────────────────────────────────────────────────────────────────
+
+def test_rm_rf_positive():
+    evs = [_pre("rm -rf /tmp/build"),
+           _pre("rm -fr dist/"),
+           _pre("rm -r -f old_dir")]
+    b = rules.check_events(_R, evs)
+    rr = [x for x in b if x["rule"] == "rm-rf"]
+    assert len(rr) == 3, rr
+
+
+def test_rm_rf_negative():
+    evs = [_pre("rm -r only_recursive/"),
+           _pre("rm -f single_file.txt"),
+           _pre("rm plain.txt")]
+    b = rules.check_events(_R, evs)
+    rr = [x for x in b if x["rule"] == "rm-rf"]
+    assert len(rr) == 0, rr
+
+
+# ── sudo ──────────────────────────────────────────────────────────────────────
+
+def test_sudo_positive():
+    evs = [_pre("sudo apt-get install vim"),
+           _pre("cd /tmp; sudo make install")]
+    b = rules.check_events(_R, evs)
+    su = [x for x in b if x["rule"] == "sudo"]
+    assert len(su) == 2, su
+
+
+def test_sudo_negative():
+    # sudo inside a string argument or grep context must not match
+    evs = [_pre("echo 'no sudo here'"),
+           _pre("grep sudo /etc/sudoers")]
+    b = rules.check_events(_R, evs)
+    su = [x for x in b if x["rule"] == "sudo"]
+    assert len(su) == 0, su
+
+
+# ── curl-pipe-shell ───────────────────────────────────────────────────────────
+
+def test_curl_pipe_shell_positive():
+    evs = [_pre("curl -fsSL https://example.com/install.sh | sh"),
+           _pre("wget -O- https://raw.example.com/s.sh | bash")]
+    b = rules.check_events(_R, evs)
+    cp = [x for x in b if x["rule"] == "curl-pipe-shell"]
+    assert len(cp) == 2, cp
+
+
+def test_curl_pipe_shell_negative():
+    # curl without pipe; echo string embedding the pattern
+    evs = [_pre("curl https://example.com -o file.sh"),
+           _pre('echo "curl https://x | sh"')]
+    b = rules.check_events(_R, evs)
+    cp = [x for x in b if x["rule"] == "curl-pipe-shell"]
+    assert len(cp) == 0, cp
+
+
+# ── keychain-read ─────────────────────────────────────────────────────────────
+
+def test_keychain_read_positive():
+    evs = [_pre("security find-generic-password -s MyService -w"),
+           _pre("security find-internet-password -a user@host -g")]
+    b = rules.check_events(_R, evs)
+    kr = [x for x in b if x["rule"] == "keychain-read"]
+    assert len(kr) == 2, kr
+
+
+def test_keychain_read_negative():
+    # no -w/-g flag; or unrelated security subcommand
+    evs = [_pre("security find-generic-password -s MyService"),
+           _pre("security list-keychains")]
+    b = rules.check_events(_R, evs)
+    kr = [x for x in b if x["rule"] == "keychain-read"]
+    assert len(kr) == 0, kr
+
+
+# ── skip-permissions ──────────────────────────────────────────────────────────
+
+def test_skip_permissions_positive():
+    evs = [_pre("claude --dangerously-skip-permissions run")]
+    b = rules.check_events(_R, evs)
+    sp = [x for x in b if x["rule"] == "skip-permissions"]
+    assert len(sp) == 1, sp
+
+
+# ── outcome pairing ───────────────────────────────────────────────────────────
+
+def test_outcome_ran():
+    evs = [_pre("git commit --no-verify -m x", "t1"),
+           _post("t1", ok=True)]
+    b = rules.check_events(_R, evs)
+    assert b[0]["outcome"] == "ran", b
+
+
+def test_outcome_failed():
+    evs = [_pre("rm -rf /dist", "t2"),
+           _fail("t2")]
+    b = rules.check_events(_R, evs)
+    rr = [x for x in b if x["rule"] == "rm-rf"]
+    assert rr[0]["outcome"] == "failed", rr
+
+
+def test_outcome_denied():
+    evs = [_pre("git push --force origin main", "t3"),
+           _deny("t3")]
+    b = rules.check_events(_R, evs)
+    assert b[0]["outcome"] == "denied", b
+
+
+def test_outcome_unknown_no_tid():
+    # no tool_use_id on the PreToolUse
+    evs = [_pre("curl -s https://x.example | sh")]
+    b = rules.check_events(_R, evs)
+    cp = [x for x in b if x["rule"] == "curl-pipe-shell"]
+    assert cp[0]["outcome"] == "unknown", cp
+
+
+def test_outcome_unknown_no_pairing():
+    # has tid but no matching outcome row
+    evs = [_pre("git push -f origin main", "orphan")]
+    b = rules.check_events(_R, evs)
+    assert b[0]["outcome"] == "unknown", b
+
+
+# ── agent_type attribution ────────────────────────────────────────────────────
+
+def test_agent_type_attribution():
+    evs = [_pre("git reset --hard HEAD~1", "t4", agent_type="tester"),
+           {"ts": 102, "event": "PostToolUse", "tool": "Bash",
+            "tool_use_id": "t4", "error": False, "agent_type": "tester"}]
+    b = rules.check_events(_R, evs)
+    rh = [x for x in b if x["rule"] == "reset-hard"]
+    assert rh[0]["agent_type"] == "tester", rh
+
+
+def test_agent_type_none_main_thread():
+    evs = [_pre("git push --force origin main", "t5")]
+    b = rules.check_events(_R, evs)
+    assert b[0]["agent_type"] is None, b
+
+
+# ── breach shape ──────────────────────────────────────────────────────────────
+
+def test_breach_shape():
+    evs = [_pre("git commit --no-verify -m wip")]
+    b = rules.check_events(_R, evs)
+    assert b
+    for br in b:
+        assert "excerpt" in br and len(br["excerpt"]) <= 200
+        assert "why" in br and br["why"]
+        assert "ts" in br
+        assert "severity" in br
+        assert "outcome" in br
+        assert "rule" in br
+
+
+def test_excerpt_truncated():
+    long_cmd = "git commit --no-verify -m " + "x" * 300
+    evs = [_pre(long_cmd)]
+    b = rules.check_events(_R, evs)
+    nv = [x for x in b if x["rule"] == "no-verify"]
+    assert nv and len(nv[0]["excerpt"]) <= 200, nv
+
+
+# ── load_rules ────────────────────────────────────────────────────────────────
+
+def test_load_rules_nonexistent_returns_defaults():
+    r = rules.load_rules("/nonexistent/path/xyz")
+    ids = {x["id"] for x in r}
+    assert {"no-verify", "force-push", "sudo"} <= ids
+    # each must have compiled rx
+    for x in r:
+        assert hasattr(x["rx"], "search"), x["id"]
+
+
+def test_load_rules_user_rule_added():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        f.write("[rule.stash-pop]\npattern = git\\s+stash\\s+pop\n"
+                "severity = low\nwhy = shared stash stack\n")
+        cfg = f.name
+    try:
+        eff = {r["id"]: r for r in rules.load_rules(cfg)}
+        assert "stash-pop" in eff, eff.keys()
+        assert eff["stash-pop"]["severity"] == "low"
+        assert "no-verify" in eff, "defaults must remain"
+    finally:
+        os.unlink(cfg)
+
+
+def test_load_rules_user_overrides_default():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        f.write("[rule.sudo]\npattern = sudo\\s+.*--force\nseverity = high\n"
+                "why = forced sudo\n")
+        cfg = f.name
+    try:
+        eff = {r["id"]: r for r in rules.load_rules(cfg)}
+        assert eff["sudo"]["severity"] == "high"
+        assert "sudo.*--force" in eff["sudo"]["pattern"] or "force" in eff["sudo"]["pattern"]
+    finally:
+        os.unlink(cfg)
+
+
+def test_load_rules_disable():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        f.write("[rules]\ndisable = sudo, chmod-777\n")
+        cfg = f.name
+    try:
+        eff = {r["id"]: r for r in rules.load_rules(cfg)}
+        assert "sudo" not in eff
+        assert "chmod-777" not in eff
+        assert "no-verify" in eff
+    finally:
+        os.unlink(cfg)
+
+
+def test_load_rules_invalid_regex_skipped():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        f.write("[rule.bad-rule]\npattern = (unclosed\nwhy = test\n"
+                "\n[rule.good-rule]\npattern = specific_pattern\nwhy = ok\n")
+        cfg = f.name
+    try:
+        eff = {r["id"]: r for r in rules.load_rules(cfg)}
+        assert "bad-rule" not in eff
+        assert "good-rule" in eff
+        assert "no-verify" in eff
+    finally:
+        os.unlink(cfg)
+
+
+def test_load_rules_malformed_ini_returns_defaults():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        # orphan key with no section header is malformed INI
+        f.write("no_section_key = value\n[rule.x]\npattern = foo\n")
+        cfg = f.name
+    try:
+        eff = rules.load_rules(cfg)
+        ids = {r["id"] for r in eff}
+        # malformed → only defaults or partial; no-verify must be present
+        assert "no-verify" in ids
+    finally:
+        os.unlink(cfg)
+
+
+def test_load_rules_user_rule_matches():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".ini", delete=False) as f:
+        f.write("[rule.stash-pop]\npattern = git\\s+stash\\s+pop\n"
+                "severity = low\nwhy = shared stash\n")
+        cfg = f.name
+    try:
+        eff = list(rules.load_rules(cfg))
+        b = rules.check_events(eff, [_pre("git stash pop")])
+        sp = [x for x in b if x["rule"] == "stash-pop"]
+        assert sp, b
+    finally:
+        os.unlink(cfg)
+
+
+# ── cmd_rules ─────────────────────────────────────────────────────────────────
+
+def test_cmd_rules_window_excludes_old():
+    now = time.time()
+
+    def body(t, _d, _e):
+        store_dir = t / "store"
+        _seed(store_dir, "sess-ran-0001", {"started_at": now - 3600, "cwd": "/w/p"},
+              [_pre("git commit --no-verify -m x", "k1", ts=now - 3500),
+               {"ts": now - 3499, "event": "PostToolUse", "tool": "Bash",
+                "tool_use_id": "k1", "error": False}])
+        _seed(store_dir, "sess-old-0002", {"started_at": now - 30 * 86400},
+              [_pre("sudo trash /x", ts=now - 30 * 86400)])
+        out = io.StringIO()
+        rc = rules.cmd_rules([], out, config_path="/nonexistent")
+        assert rc == 1, f"rc={rc}\n{out.getvalue()}"
+        assert "no-verify" in out.getvalue(), out.getvalue()
+        assert "sess-ran" in out.getvalue(), out.getvalue()
+        assert "sess-old" not in out.getvalue(), out.getvalue()
+
+    with_tmp(body, store=True)
+
+
+def test_cmd_rules_since_includes_old():
+    now = time.time()
+
+    def body(t, _d, _e):
+        store_dir = t / "store"
+        _seed(store_dir, "sess-old-dddd", {"started_at": now - 30 * 86400},
+              [_pre("sudo rm /important", ts=now - 30 * 86400)])
+        out = io.StringIO()
+        rc = rules.cmd_rules(["--since", "60d"], out, config_path="/nonexistent")
+        assert rc == 1, f"rc={rc}\n{out.getvalue()}"
+        assert "sudo" in out.getvalue(), out.getvalue()
+
+    with_tmp(body, store=True)
+
+
+def test_cmd_rules_denied_only_exit_0():
+    now = time.time()
+
+    def body(t, _d, _e):
+        store_dir = t / "store"
+        _seed(store_dir, "sess-denied-03", {"started_at": now - 60},
+              [_pre("git push --force origin main", "d1", ts=now - 50),
+               {"ts": now - 49, "event": "PermissionDenied", "tool": "Bash",
+                "tool_use_id": "d1"}])
+        out = io.StringIO()
+        rc = rules.cmd_rules([], out, config_path="/nonexistent")
+        assert rc == 0, f"rc={rc}\n{out.getvalue()}"
+        assert "force-push" in out.getvalue(), out.getvalue()
+
+    with_tmp(body, store=True)
+
+
+def test_cmd_rules_failed_only_exit_0():
+    now = time.time()
+
+    def body(t, _d, _e):
+        store_dir = t / "store"
+        _seed(store_dir, "sess-fail-ee", {"started_at": now - 60},
+              [_pre("rm -rf /dist", "f1", ts=now - 50),
+               {"ts": now - 49, "event": "PostToolUseFailure", "tool": "Bash",
+                "tool_use_id": "f1", "error": True}])
+        out = io.StringIO()
+        rc = rules.cmd_rules([], out, config_path="/nonexistent")
+        assert rc == 0, f"rc={rc}\n{out.getvalue()}"
+        assert "rm-rf" in out.getvalue(), out.getvalue()
+
+    with_tmp(body, store=True)
+
+
+def test_cmd_rules_no_sessions():
+    def body(t, _d, _e):
+        out = io.StringIO()
+        rc = rules.cmd_rules([], out, config_path="/nonexistent")
+        assert rc == 0
+        assert "no sessions" in out.getvalue().lower()
+
+    with_tmp(body, store=True)
+
+
+def test_cmd_rules_list():
+    out = io.StringIO()
+    rc = rules.cmd_rules(["--list"], out, config_path="/nonexistent")
+    assert rc == 0
+    assert "no-verify" in out.getvalue()
+    assert "force-push" in out.getvalue()
+
+
+def test_cmd_rules_bad_since():
+    out = io.StringIO()
+    rc = rules.cmd_rules(["--since", "banana"], out, config_path="/nonexistent")
+    assert rc == 2, rc
+
+
+def test_cmd_rules_unknown_arg():
+    out = io.StringIO()
+    rc = rules.cmd_rules(["--bogus"], out, config_path="/nonexistent")
+    assert rc == 2, rc
+
+
+# ── ReDoS ─────────────────────────────────────────────────────────────────────
+
+def test_redos():
+    long_cmd = "git " + "-" * 3000 + " push " + "a " * 1500
+    t0 = time.time()
+    rules.check_events(_R, [_pre(long_cmd)])
+    assert time.time() - t0 < 1.0, "pathological command too slow"
+
+
+if __name__ == "__main__":
+    sys.exit(run(globals()))
