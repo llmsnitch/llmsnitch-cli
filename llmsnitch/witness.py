@@ -31,6 +31,7 @@ from . import store
 HOOK_MARK = "llmsnitch hook "
 DEFAULT_WINDOW = 7 * 86400
 STATE_FILE = "witness-state.json"
+ID_CAP = 100                     # tool_use_id length in keys and state
 STRETCH_KINDS = ("no_hooks", "hook_erroring")
 _NAME_OK = re.compile(r"[^A-Za-z0-9_.:\-]")
 _SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")   # never ".", "..", "-x"
@@ -118,8 +119,10 @@ def ledger_root():
 def _probe_root(root):
     """None when the Ledger root is listable, else an operational error.
     Explicit: Path.glob silently swallows PermissionError."""
-    if not root.is_dir():
+    if not root.exists():
         return f"Claude Code Ledger not found at {root}"
+    if not root.is_dir():
+        return f"Claude Code Ledger unreadable at {root} (not a directory)"
     if not os.access(str(root), os.R_OK | os.X_OK):
         return f"Claude Code Ledger unreadable at {root}"
     try:
@@ -197,65 +200,73 @@ def _read(path, parent, calls, results):
     [(kind, ts, value)] with kinds turn/mode/away/prompt, the first
     timestamp and the first cwd."""
     events, first_ts, cwd = [], None, None
-    try:
-        f = open(path, encoding="utf-8", errors="replace")
-    except OSError:
-        return events, first_ts, cwd
-    with f:
+    # An unopenable file raises: the caller lists the session as unreadable
+    # rather than judging it on half its Ledger.
+    with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
             try:
                 d = json.loads(raw)
-            except ValueError:
-                continue                      # truncated tail, garbage line
+            except Exception:  # noqa: BLE001 — garbage, truncated tail, or
+                continue       # RecursionError from a deeply nested line
             if not isinstance(d, dict):
                 continue
-            ts = _iso(d.get("timestamp"))
-            typ = d.get("type")
-            msg = d.get("message")
-            blocks = msg.get("content") if isinstance(msg, dict) else None
-            is_result = False
-            if isinstance(blocks, list):
-                for b in blocks:
-                    if not isinstance(b, dict):
-                        continue
-                    bt = b.get("type")
-                    if bt == "tool_use":
-                        i = b.get("id")
-                        if isinstance(i, str) and i and i not in calls:
-                            calls[i] = (ts, _tool_name(b.get("name")))
-                    elif bt == "tool_result":
-                        is_result = True
-                        i = b.get("tool_use_id")
-                        if isinstance(i, str) and i:
-                            results[i] = results.get(i, False) or b.get("is_error") is True
-            if not parent:
+            try:
+                first_ts, cwd = _fold(d, parent, calls, results, events, first_ts, cwd)
+            except Exception:  # noqa: BLE001 — one hostile line never sinks a file
                 continue
-            if first_ts is None and ts is not None:
-                first_ts = ts
-            c = d.get("cwd")
-            if cwd is None and isinstance(c, str) and c:
-                cwd = _clean(c)
-            pm = d.get("permissionMode")
-            if isinstance(pm, str) and pm:
-                events.append(("mode", ts, _tool_name(pm)))
-            if typ == "system":
-                st = d.get("subtype")
-                if st == "stop_hook_summary":
-                    infos = d.get("hookInfos")
-                    w = isinstance(infos, list) and any(
-                        isinstance(h, dict) and isinstance(h.get("command"), str)
-                        and HOOK_MARK in h["command"] for h in infos)
-                    errs = d.get("hookErrors")
-                    try:
-                        e = bool(errs) and HOOK_MARK in json.dumps(errs)
-                    except (TypeError, ValueError):
-                        e = False
-                    events.append(("turn", ts, (w, e)))
-                elif st == "away_summary":
-                    events.append(("away", ts, None))
-            elif typ == "user" and not is_result:
-                events.append(("prompt", ts, None))
     return events, first_ts, cwd
+
+
+def _fold(d, parent, calls, results, events, first_ts, cwd):
+    """One parsed Ledger line into the accumulators; returns (first_ts, cwd).
+    Reads only the PLAN.md metadata fields."""
+    ts = _iso(d.get("timestamp"))
+    typ = d.get("type")
+    msg = d.get("message")
+    blocks = msg.get("content") if isinstance(msg, dict) else None
+    is_result = False
+    if isinstance(blocks, list):
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            bt = b.get("type")
+            if bt == "tool_use":
+                i = b.get("id")
+                if isinstance(i, str) and i and i not in calls:
+                    calls[i] = (ts, _tool_name(b.get("name")))
+            elif bt == "tool_result":
+                is_result = True
+                i = b.get("tool_use_id")
+                if isinstance(i, str) and i:
+                    results[i] = results.get(i, False) or b.get("is_error") is True
+    if not parent:
+        return first_ts, cwd
+    if first_ts is None and ts is not None:
+        first_ts = ts
+    c = d.get("cwd")
+    if cwd is None and isinstance(c, str) and c:
+        cwd = _clean(c)
+    pm = d.get("permissionMode")
+    if isinstance(pm, str) and pm:
+        events.append(("mode", ts, _tool_name(pm)))
+    if typ == "system":
+        st = d.get("subtype")
+        if st == "stop_hook_summary":
+            infos = d.get("hookInfos")
+            w = isinstance(infos, list) and any(
+                isinstance(h, dict) and isinstance(h.get("command"), str)
+                and HOOK_MARK in h["command"] for h in infos)
+            errs = d.get("hookErrors")
+            try:
+                e = bool(errs) and HOOK_MARK in json.dumps(errs)
+            except Exception:  # noqa: BLE001 — unserializable / too deep
+                e = False
+            events.append(("turn", ts, (w, e)))
+        elif st == "away_summary":
+            events.append(("away", ts, None))
+    elif typ == "user" and not is_result:
+        events.append(("prompt", ts, None))
+    return first_ts, cwd
 
 
 def _store_ids(sid, sess_root):
@@ -299,35 +310,39 @@ def _analyze(sid, path, mtime, sess_root):
          "erroring": [t[1] for t in turns if t[3]],
          "stored": stored, "comparable": bool(ids), "ledger_calls": len(calls),
          "checked": 0, "hooked": 0, "rejected": 0, "missed": [],
-         "record_stopped": None, "no_hooks": False}
+         "record_stopped": [], "no_hooks": False, "judged": False}
 
-    # Turn test: a witnessed turn W, then an unhooked turn U.
-    last_w = None
-    for i, (pos, ts, w, _e) in enumerate(turns):
-        if w:
-            last_w = (i, pos, ts)
-        elif last_w is not None:
-            wi, wpos, wts = last_w
-            before, modes, cur = None, [], None
-            for idx in range(pos):
-                k, mts, v = events[idx]
-                if k != "mode":
-                    continue
-                if idx <= wpos:
-                    before = v
-                    cur = v
-                elif v != cur:
-                    modes.append([v, mts])
-                    cur = v
-            s["record_stopped"] = {
-                "last_ts": wts, "first_ts": ts,
-                "turns_after": sum(1 for t in turns[wi + 1:] if not t[2]),
-                "mode_before": before, "modes": modes,
-                "away": _away(events, wts)}
-            break
+    # Turn test: one record_stopped per gap — a witnessed turn W (erroring
+    # turns count: the hook ran), then unhooked turns until the next
+    # witnessed turn or the end.
+    i = 0
+    while i < len(turns):
+        if turns[i][2] or i == 0 or not turns[i - 1][2]:
+            i += 1
+            continue
+        _wpos, wts = turns[i - 1][0], turns[i - 1][1]
+        upos, uts = turns[i][0], turns[i][1]
+        j = i
+        while j < len(turns) and not turns[j][2]:
+            j += 1
+        before, modes, cur = None, [], None
+        for idx in range(upos):
+            k, mts, v = events[idx]
+            if k != "mode":
+                continue
+            if idx <= _wpos:
+                before = cur = v
+            elif v != cur:
+                modes.append([v, mts])
+                cur = v
+        s["record_stopped"].append({
+            "last_ts": wts, "first_ts": uts, "turns_after": j - i,
+            "mode_before": before, "modes": modes, "away": _away(events, wts)})
+        i = j
 
-    # Call test.
-    timed = sorted((ts, w) for _p, ts, w, _e in turns if ts is not None)
+    # Call test. An erroring turn is not witnessed here: its calls belong to
+    # the hook_erroring finding.
+    timed = sorted((ts, w and not e) for _p, ts, w, e in turns if ts is not None)
     tss = [t[0] for t in timed]
     for cid, (cts, name) in calls.items():
         if cid not in results:
@@ -346,13 +361,16 @@ def _analyze(sid, path, mtime, sess_root):
         if cid in ids:
             s["hooked"] += 1
         else:
-            s["missed"].append({"tool": name, "call_ts": cts, "tool_use_id": cid,
+            s["missed"].append({"tool": name, "call_ts": cts, "tool_use_id": cid[:ID_CAP],
                                 "away": _away(events, cts)})
     s["missed"].sort(key=lambda m: m["call_ts"])
 
+    # Never judged: nothing finished yet, or stored before its first
+    # turn-end. Such a session neither finds nor breaks a stretch.
     has_work = s["turns"] >= 1 or any(c in results for c in calls)
-    s["no_hooks"] = (s["record_stopped"] is None and has_work and (
-        not stored or (s["turns"] >= 1 and s["witnessed"] == 0)))
+    s["judged"] = has_work and not (stored and s["turns"] == 0)
+    s["no_hooks"] = (s["judged"] and not s["record_stopped"] and not s["erroring"]
+                     and (not stored or s["witnessed"] == 0))
     return s
 
 
@@ -382,13 +400,14 @@ def _findings(sessions):
             runs[kind] = []
 
     for s in sessions:
+        if not s["judged"]:
+            continue                    # never judged: does not break a stretch
         for kind, hit in (("no_hooks", s["no_hooks"]), ("hook_erroring", bool(s["erroring"]))):
             if hit:
                 runs[kind].append(s)
             else:
                 close(kind)
-        rs = s["record_stopped"]
-        if rs:
+        for rs in s["record_stopped"]:
             d = {k: rs[k] for k in ("last_ts", "first_ts", "turns_after", "mode_before", "modes")}
             d["session_start"] = s["first_ts"]
             out.append({"kind": "record_stopped", "session_id": s["sid"],
@@ -410,20 +429,20 @@ def _findings(sessions):
 
 
 def _sessions(since_ts=None, ids=None):
-    """(analyzed sessions ordered by first timestamp, error)."""
+    """(analyzed sessions ordered by first timestamp, unreadable sids, error)."""
     root = ledger_root()
     err = _probe_root(root)
     if err:
-        return [], err
+        return [], [], err
     sess_root = store.base_dir() / "sessions"
     if not sess_root.is_dir():
-        return [], f"no llmsnitch store at {sess_root}"
+        return [], [], f"no llmsnitch store at {sess_root}"
     try:
         files = _ledger_files(root)
     except OSError as e:
-        return [], f"Claude Code Ledger unreadable at {root} ({type(e).__name__})"
+        return [], [], f"Claude Code Ledger unreadable at {root} ({type(e).__name__})"
     want = set(ids) if ids is not None else None
-    out = []
+    out, unreadable = [], []
     for sid, (path, mtime) in files.items():
         if want is not None and sid not in want:
             continue
@@ -431,23 +450,24 @@ def _sessions(since_ts=None, ids=None):
             continue
         try:
             out.append(_analyze(sid, path, mtime, sess_root))
-        except Exception:  # noqa: BLE001 — one odd Ledger never sinks the run
-            continue
+        except Exception:  # noqa: BLE001 — never sinks the run, never hidden
+            unreadable.append(sid)
     out.sort(key=lambda s: (s["first_ts"], s["sid"]))
-    return out, None
+    return out, sorted(unreadable), None
 
 
 def collect(since_ts=None, ids=None, now=None):
     """The witness report. `now` is accepted for callers that pin time; the
     window is the absolute `since_ts`. Never raises."""
     rep = {"sessions": 0, "turns": 0, "calls": 0, "not_comparable": [],
-           "findings": [], "error": None}
+           "unreadable": [], "findings": [], "error": None}
     try:
-        sessions, err = _sessions(since_ts, ids)
+        sessions, unreadable, err = _sessions(since_ts, ids)
         if err:
             rep["error"] = err
             return rep
-        rep["sessions"] = len(sessions)
+        rep["unreadable"] = unreadable
+        rep["sessions"] = len(sessions) + len(unreadable)
         rep["turns"] = sum(s["turns"] for s in sessions)
         rep["calls"] = sum(s["checked"] for s in sessions)
         rep["not_comparable"] = [s["sid"] for s in sessions if s["stored"]
@@ -498,11 +518,14 @@ def _render(rep, out):
         out.write(f"[ERROR] witness: {rep['error']}\n")
         return 2
     fs, nc = rep["findings"], len(rep["not_comparable"])
+    nu = len(rep.get("unreadable") or [])
+    unreadable = f"  unreadable: {nu:,} session(s)\n" if nu else ""
     if not fs:
         paren = f" ({nc:,} not comparable for the call test)" if nc else ""
-        out.write(f"[OK] {rep['sessions']:,} session(s) witnessed: {rep['turns']:,} turns, "
-                  f"{rep['calls']:,} calls{paren}\n")
-        return 0
+        tag = "[ERROR]" if nu else "[OK]"
+        out.write(f"{tag} {rep['sessions']:,} session(s) witnessed: {rep['turns']:,} turns, "
+                  f"{rep['calls']:,} calls{paren}\n{unreadable}")
+        return 2 if nu else 0
     out.write(f"[BREACH] {len(fs):,} Unwitnessed work finding(s) in "
               f"{rep['sessions']:,} Claude Code session(s)\n")
     for f in fs:
@@ -510,6 +533,8 @@ def _render(rep, out):
     if nc:
         out.write(f"\n  call test not comparable: {nc:,} session(s) recorded before "
                   "tool_use_id capture\n")
+    if nu:
+        out.write("\n" + unreadable)
     return 1
 
 
@@ -566,15 +591,24 @@ def cmd_witness(argv, out):
     if err:
         out.write(f"[ERROR] witness: {err}\n")
         return 2
-    ids = None
+    ids, gone = None, []
     if tokens:
         ids = _resolve(tokens, out)
         if ids is None:
             return 2
+        gone = [s for s in ids if _find_ledger(s) is None]
+        ids = [s for s in ids if s not in gone]
+        if not ids:
+            for s in gone:
+                out.write(f"[OK] Ledger gone for {s[:8]} (older than ~30 days)\n")
+            return 0
     elif window is None:
         window = DEFAULT_WINDOW
     since = time.time() - window if window is not None else None
-    return _render(collect(since_ts=since, ids=ids), out)
+    rc = _render(collect(since_ts=since, ids=ids), out)
+    for s in gone:
+        out.write(f"  Ledger gone for {s[:8]} (older than ~30 days)\n")
+    return rc
 
 
 def patrol(out):
@@ -625,8 +659,8 @@ def recap_line(sid):
         if s is None:
             return None
         tail = f" — llmsnitch witness {sid[:8]}"
-        rs = s["record_stopped"]
-        if rs:
+        if s["record_stopped"]:
+            rs = s["record_stopped"][0]                   # the first gap
             return (f"unwitnessed: record stopped at {_hm(rs['last_ts'])}, "
                     f"{rs['turns_after']} turns after{tail}")
         if s["erroring"]:
@@ -664,24 +698,55 @@ def _state_path():
 
 
 def _load_state():
+    """(routed {key: fingerprint}, stretches {stretch key: [sid]})."""
     try:
         raw = json.loads(_state_path().read_text())
-    except (OSError, ValueError):
-        return {}
-    r = raw.get("routed") if isinstance(raw, dict) else None
-    return {k: v for k, v in r.items() if isinstance(k, str)} if isinstance(r, dict) else {}
+    except Exception:  # noqa: BLE001 — missing, corrupt, too deep: start empty
+        return {}, {}
+    if not isinstance(raw, dict):
+        return {}, {}
+    r, st = raw.get("routed"), raw.get("stretches")
+    routed = {k: v for k, v in r.items() if isinstance(k, str)} if isinstance(r, dict) else {}
+    stretches = {k: [x for x in v if isinstance(x, str)] for k, v in st.items()
+                 if isinstance(k, str) and isinstance(v, list)} if isinstance(st, dict) else {}
+    return routed, stretches
 
 
-def _save_state(routed):
+def _save_state(routed, stretches):
     p = _state_path()
     store._mkdir_private(p.parent)
     tmp = p.with_name(p.name + ".tmp")
     fd = store._open_private(tmp, os.O_WRONLY | os.O_TRUNC)
     with os.fdopen(fd, "w") as fh:
-        fh.write(json.dumps({"routed": routed}, indent=1, sort_keys=True))
+        fh.write(json.dumps({"routed": routed, "stretches": stretches},
+                            indent=1, sort_keys=True))
     store._chmod_private(tmp)
     os.replace(str(tmp), str(p))
     store._chmod_private(p)
+
+
+def _stretch_decision(f, routed, stretches):
+    """(record_only, state key) for a stretch finding, or None to skip.
+    A stretch sharing any session with a routed stretch of its kind IS that
+    stretch — its key survives the first session ageing out of the window.
+    Only sessions it has not seen before make a record_only row."""
+    sids = f["sessions"]
+    match = f["key"] if f["key"] in stretches else next(
+        (k for k, known in stretches.items()
+         if k.startswith(f["kind"] + "|") and set(known) & set(sids)), None)
+    if match is None:
+        prev = routed.get(f["key"])
+        if prev is None:
+            stretches[f["key"]] = list(sids)
+            return False, f["key"]
+        stretches[f["key"]] = list(sids)        # routed before session lists were kept
+        return (True, f["key"]) if prev != _fingerprint(f) else None
+    known = stretches[match]
+    new = [x for x in sids if x not in known]
+    if not new:
+        return None
+    stretches[match] = known + new
+    return True, match
 
 
 def route(findings):
@@ -693,24 +758,26 @@ def route(findings):
     except Exception:  # noqa: BLE001
         return False
     try:
-        routed = _load_state()
-        changed = False
+        routed, stretches = _load_state()
+        before = json.dumps([routed, stretches], sort_keys=True)
         for f in findings or []:
-            key, fp = f["key"], _fingerprint(f)
-            prev = routed.get(key)
-            if prev is None:
-                record_only = False
-            elif f["kind"] in STRETCH_KINDS and prev != fp:
-                record_only = True
+            if f["kind"] in STRETCH_KINDS:
+                dec = _stretch_decision(f, routed, stretches)
+                if dec is None:
+                    continue
+                record_only, key = dec
+                fp = str(len(stretches[key]))
             else:
-                continue
+                key, fp = f["key"], _fingerprint(f)
+                if key in routed:
+                    continue
+                record_only = False
             fs_notify.notify("hook-witness", "unwitnessed_work", _subject(f),
                              actor_bucket=f"claude-code:{f['session_id'][:8]}",
                              record_only=record_only)
             routed[key] = fp
-            changed = True
-        if changed:
-            _save_state(routed)
+        if json.dumps([routed, stretches], sort_keys=True) != before:
+            _save_state(routed, stretches)
         return True
     except Exception:  # noqa: BLE001
         return False

@@ -467,15 +467,17 @@ def test_exit_codes_0_1_2():
         assert rc == 2 and "[ERROR]" in out, out
         os.rename(t / "store-gone", t / "store")
         # an unreadable root is operational, never silently empty
+        # (deterministic even as root: the root path is a file)
         root = t / "claude" / "projects"
-        os.chmod(root, 0)
+        os.rename(root, t / "claude" / "projects-real")
+        root.write_text("not a directory")
         try:
-            if not os.access(str(root), os.R_OK):
-                rc, out = cmd([])
-                assert rc == 2 and "unreadable" in out, out
-                assert witness.collect()["error"]
+            rc, out = cmd([])
+            assert rc == 2 and "unreadable" in out, out
+            assert "unreadable" in witness.collect()["error"]
         finally:
-            os.chmod(root, 0o700)
+            root.unlink()
+            os.rename(t / "claude" / "projects-real", root)
         # patrol shares the codes
         buf = io.StringIO()
         assert witness.patrol(buf) == 1, buf.getvalue()
@@ -655,7 +657,9 @@ def test_never_emits_ledger_content():
         L.prompt(t0 + 100)
         L.call(t0 + 101, "toolu_m1"); L.result(t0 + 102, "toolu_m1")
         L.call(t0 + 103, "toolu_m2", sub=True); L.result(t0 + 104, "toolu_m2", sub=True)
-        L.turn(t0 + 105, erroring=True)
+        L.turn(t0 + 105)
+        L.prompt(t0 + 110)
+        L.turn(t0 + 111, erroring=True)
         sids.append(L.write(t, raw_tail='{"type": "user", "message": "' + SECRETS[0]))
         stored(t, sids[-1], ["toolu_zz"])
         sids.append(nohook_session(t, t0 + 200))
@@ -745,6 +749,222 @@ def test_stored_session_without_a_turn_end_is_not_judged():
         assert witness.recap_line(s) is None
         assert witness.session_line(s) == "witness   0/0 turns with the hook · 0/0 calls hooked", \
             witness.session_line(s)
+    w(go)
+
+
+def test_recursion_line_does_not_hide_session():
+    def go(t):
+        deep = "[" * 200_000
+        try:
+            json.loads(deep)
+            raise AssertionError("fixture must trip the decoder")
+        except RecursionError:
+            pass
+        except ValueError:
+            pass   # some decoders reject before recursing; the line is still skipped
+        t0 = T0()
+        L = Ledger()
+        L.prompt(t0)
+        L.call(t0 + 1, "toolu_r1"); L.result(t0 + 2, "toolu_r1")
+        L.turn(t0 + 3, hooked=False)
+        a = L.write(t, raw_tail=deep + "\n")
+        # the poison line sits in the middle of the file, not just the tail
+        p = next((t / "claude" / "projects").rglob(f"{a}.jsonl"))
+        lines = p.read_text().splitlines()
+        p.write_text("\n".join(lines[:2] + [deep] + lines[2:]) + "\n")
+        rep = witness.collect()
+        assert rep["error"] is None and rep["unreadable"] == [], rep
+        assert rep["sessions"] == 1 and rep["turns"] == 1, rep
+        assert kinds(rep) == ["no_hooks"] and rep["findings"][0]["sessions"] == [a], rep
+        rc, out = cmd([])
+        assert rc == 1 and "0 session(s)" not in out, out
+        # a session whose analysis still fails is listed, never dropped
+        real = witness._read
+
+        def boom(path, parent, calls, results):
+            if a in str(path):
+                raise RecursionError("simulated")
+            return real(path, parent, calls, results)
+        witness._read = boom
+        try:
+            rep = witness.collect()
+            assert rep["unreadable"] == [a] and rep["sessions"] == 1, rep
+            assert rep["findings"] == [], rep
+            rc, out = cmd([])
+            assert rc == 2, out
+            assert "  unreadable: 1 session(s)\n" in out, out
+            clean_session(t, t0 + 500)
+            nohook_session(t, t0 + 900)
+            rc, out = cmd([])
+            assert rc == 1 and "unreadable: 1 session(s)" in out, out
+            assert witness.collect()["sessions"] == 3
+        finally:
+            witness._read = real
+    w(go)
+
+
+def test_erroring_turn_calls_not_missed():
+    def go(t):
+        t0 = T0()
+        L = Ledger()
+        L.prompt(t0)
+        for k in range(4):
+            L.call(t0 + 1 + k, f"toolu_q{k}"); L.result(t0 + 1.5 + k, f"toolu_q{k}")
+        L.turn(t0 + 10, erroring=True)                 # hook ran but errored
+        L.prompt(t0 + 20)
+        L.call(t0 + 21, "toolu_q9"); L.result(t0 + 22, "toolu_q9")
+        L.turn(t0 + 23)                                # a healthy witnessed turn
+        s = L.write(t)
+        stored(t, s, ["toolu_other"])
+        rep = witness.collect()
+        assert sorted(kinds(rep)) == ["hook_erroring", "missed_call"], rep["findings"]
+        missed = [f for f in rep["findings"] if f["kind"] == "missed_call"]
+        assert [m["detail"]["tool_use_id"] for m in missed] == ["toolu_q9"], missed
+        assert rep["calls"] == 1, rep
+        # an erroring turn still counts as witnessed for record_stopped
+        assert not any(f["kind"] == "record_stopped" for f in rep["findings"])
+    w(go)
+
+
+def test_erroring_session_is_not_no_hooks():
+    def go(t):
+        t0 = T0()
+        L = Ledger()                                   # unstored, hook ran and errored
+        L.prompt(t0)
+        L.call(t0 + 1, "toolu_h1"); L.result(t0 + 2, "toolu_h1")
+        L.turn(t0 + 3, erroring=True)
+        a = L.write(t)
+        L = Ledger()                                   # stored, error named only in hookErrors
+        L.prompt(t0 + 100)
+        L.turn(t0 + 101, hooked=False, erroring=True)
+        b = L.write(t)
+        stored(t, b)
+        rep = witness.collect()
+        assert kinds(rep) == ["hook_erroring"], rep["findings"]
+        assert rep["findings"][0]["sessions"] == [a, b], rep["findings"]
+        assert witness.recap_line(b).startswith("unwitnessed: llmsnitch hook erroring at")
+    w(go)
+
+
+def test_stretch_survives_window_ageing():
+    def go(t):
+        t0 = T0()
+        a = nohook_session(t, t0)
+        nohook_session(t, t0 + 100)
+        assert witness.patrol(io.StringIO()) == 1
+        assert len(_wrows(t)) == 1
+        # the stretch's first session ages out of the 7d window
+        p = next((t / "claude" / "projects").rglob(f"{a}.jsonl"))
+        old = time.time() - 8 * 86400
+        os.utime(p, (old, old))
+        rep = witness.collect(since_ts=time.time() - 7 * 86400)
+        assert len(rep["findings"]) == 1 and a not in rep["findings"][0]["sessions"], rep
+        assert witness.patrol(io.StringIO()) == 1
+        assert len(_wrows(t)) == 1, ("aged stretch re-paged", _wrows(t))
+        # it grows: one record_only row, no new page
+        nohook_session(t, t0 + 200)
+        witness.patrol(io.StringIO())
+        rows = _wrows(t)
+        assert len(rows) == 2 and rows[-1].get("record_only") is True, rows
+        witness.patrol(io.StringIO())
+        assert len(_wrows(t)) == 2
+        state = json.loads((t / "store" / "witness-state.json").read_text())
+        assert state["stretches"][f"no_hooks|{a}"][0] == a and \
+            len(state["stretches"][f"no_hooks|{a}"]) == 3, state
+        # a disjoint later stretch of the same kind is new and pages
+        clean_session(t, t0 + 300)
+        nohook_session(t, t0 + 400)
+        witness.patrol(io.StringIO())
+        rows = _wrows(t)
+        assert len(rows) == 3 and not rows[-1].get("record_only"), rows
+    w(go)
+
+
+def test_two_record_stopped_gaps():
+    def go(t):
+        t0 = T0()
+        L = Ledger()
+        L.prompt(t0)
+        L.turn(t0 + 1)                                  # W
+        L.turn(t0 + 2, hooked=False)                    # U  (gap 1: 1 turn)
+        L.turn(t0 + 3)                                  # W
+        L.turn(t0 + 4, hooked=False)                    # U  (gap 2: 2 turns)
+        L.turn(t0 + 5, hooked=False)                    # U
+        s = L.write(t)
+        stored(t, s)
+        rep = witness.collect()
+        rs = [f for f in rep["findings"] if f["kind"] == "record_stopped"]
+        assert len(rs) == 2 and kinds(rep) == ["record_stopped", "record_stopped"], rep
+        assert [(f["detail"]["last_ts"], f["detail"]["first_ts"], f["detail"]["turns_after"])
+                for f in rs] == [(t0 + 1, t0 + 2, 1), (t0 + 3, t0 + 4, 2)], rs
+        assert [f["key"] for f in rs] == [f"record_stopped|{s}|{t0 + 1}",
+                                          f"record_stopped|{s}|{t0 + 3}"], rs
+        assert witness.recap_line(s).startswith(
+            f"unwitnessed: record stopped at {witness._hm(t0 + 1)}, 1 turns after"), \
+            witness.recap_line(s)
+        assert witness.route(rep["findings"]) and len(_wrows(t)) == 2
+    w(go)
+
+
+def test_never_judged_session_keeps_stretch():
+    def go(t):
+        t0 = T0()
+        a = nohook_session(t, t0)
+        L = Ledger()                                    # only a prompt: never judged
+        L.prompt(t0 + 50)
+        L.write(t)
+        L = Ledger()                                    # stored, first turn still running
+        L.prompt(t0 + 60)
+        L.call(t0 + 61, "toolu_j1"); L.result(t0 + 62, "toolu_j1")
+        j = L.write(t)
+        stored(t, j, ["toolu_j1"])
+        b = nohook_session(t, t0 + 100)
+        rep = witness.collect()
+        assert rep["sessions"] == 4, rep
+        assert [f["sessions"] for f in rep["findings"]] == [[a, b]], rep["findings"]
+        clean_session(t, t0 + 70)                       # a judged clean session does split
+        rep = witness.collect()
+        assert [f["sessions"] for f in rep["findings"]] == [[a], [b]], rep["findings"]
+    w(go)
+
+
+def test_witness_id_ledger_gone():
+    def go(t):
+        g = str(uuid.uuid4())
+        stored(t, g, ["toolu_g1"])
+        (t / "claude" / "projects").mkdir(parents=True)
+        rc, out = cmd([g[:8]])
+        assert rc == 0, out
+        assert out == f"[OK] Ledger gone for {g[:8]} (older than ~30 days)\n", out
+        g2 = str(uuid.uuid4())
+        stored(t, g2)
+        rc, out = cmd([g, g2])
+        assert rc == 0 and out.count("[OK] Ledger gone for ") == 2, out
+        # mixed: the live one is judged, the gone one is still named
+        live = nohook_session(t, T0())
+        stored(t, live)
+        rc, out = cmd([g[:8], live[:8]])
+        assert rc == 1 and "1 Claude Code session(s)" in out, out
+        assert f"Ledger gone for {g[:8]}" in out, out
+    w(go)
+
+
+def test_long_tool_use_id_capped_in_keys():
+    def go(t):
+        t0 = T0()
+        long_id = "toolu_" + "x" * 500
+        L = Ledger()
+        L.prompt(t0)
+        L.call(t0 + 1, long_id); L.result(t0 + 2, long_id)
+        L.turn(t0 + 3)
+        s = L.write(t)
+        stored(t, s, ["toolu_other"])
+        rep = witness.collect()
+        f = rep["findings"][0]
+        assert f["kind"] == "missed_call" and f["detail"]["tool_use_id"] == long_id[:100], f
+        assert f["key"] == f"missed_call|{s}|{long_id[:100]}", f
+        witness.route(rep["findings"])
+        assert "x" * 101 not in (t / "store" / "witness-state.json").read_text()
     w(go)
 
 
