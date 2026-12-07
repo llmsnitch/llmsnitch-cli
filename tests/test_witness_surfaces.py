@@ -245,6 +245,14 @@ def test_recap_line_only_when_not_clean():
         missed = _missed_session(t, now - 1800)
         codex = _sid()
         _store(t, codex, now - 1200, ["call_1"], harness="codex")
+        # A Ledger under the codex sid that would read as a missed call:
+        # only the claude-code guard keeps it out of recap.
+        L = _Ledger(codex)
+        L.prompt(now - 1200)
+        L.call(now - 1199, "toolu_cx1"); L.result(now - 1198, "toolu_cx1")
+        L.turn(now - 1197)
+        L.write(t)
+        assert witness.recap_line(codex), "control: codex Ledger must look unclean"
         gone = _sid()
         _store(t, gone, now - 900, ["toolu_g1"])  # stored, no Ledger file
         buf = io.StringIO()
