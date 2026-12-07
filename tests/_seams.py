@@ -23,7 +23,8 @@ def with_tmp(fn, config="", store=False):
                "LLMSNITCH_HOT_STATE": str(t / "cache" / "notify-state.json"),
                "LLMSNITCH_CONFIG": str(t / "config.ini"),
                # patrol tests must never curl the real provider
-               "LLMSNITCH_BULLETIN_URL": f"file://{t}/no-bulletin.gz"}
+               "LLMSNITCH_BULLETIN_URL": f"file://{t}/no-bulletin.gz",
+               "CLAUDE_CONFIG_DIR": str(t / "claude")}
         if store:
             env["LLMSNITCH_DIR"] = str(t / "store")
         old_env = {k: os.environ.get(k) for k in env}
