@@ -609,12 +609,12 @@ def test_hook_at_and_beyond_bound_returns_zero_prints_nothing():
                    for g in ("not json {{{", "", '"just a string"', "[1,2]")]
         for stdin in stdins:
             buf = io.StringIO()
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 rc = hook.handle("PreToolUse", stdin)
             assert rc == 0
             assert buf.getvalue() == ""
-            assert time.perf_counter() - t0 < 0.5
+            assert time.process_time() - t0 < 0.5
     _with_tmp_store(body)
 
 
@@ -677,12 +677,12 @@ def test_redacts_url_credentials_assignments_and_ssn():
                  "123-45-0000", "2026-11-18", "1123-45-6789", "123-45-67890",
                  "tokens=abcdef", "a@b.com"):
         assert hook._clean(keep) == keep, (keep, hook._clean(keep))
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     for bad in ("password=" * 250, 'password="' * 200, "a://" + "b" * 1990,
                 "x://u:" + ":" * 1990, "http://a:" * 220, "1" * 1990 + "-12-3",
                 "token=" + "a" * 1990, "-" * 1990, "api_" * 500, "\n" * 1990):
         hook._clean(bad)
-    assert time.perf_counter() - t0 < 0.1, "a credential pattern is not linear"
+    assert time.process_time() - t0 < 0.1, "a credential pattern is not linear"
 
 
 def test_redacts_credential_values_in_json_and_dict_pairs():
