@@ -116,13 +116,14 @@ _FLAG = re.compile(
 # Lives here, not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
 # A PGP key block ("PRIVATE KEY BLOCK") carries armor headers (Version:,
 # Comment:, ...) whose values hold spaces and punctuation: one bounded line,
-# never past a newline or a JSON-escaped one. They are captured (group 1) and
-# kept in the Record, so a value can never hide a command that follows it.
+# never past a newline or a JSON-escaped one. They are redacted with the block
+# (operator, 2026-12-06: a Comment can hold a name or email); text after an
+# armor key on the same line is hidden with it, but never a following line.
 _NL = r"(?:\s|\\[nr])"
 _PEM_KEY = re.compile(
     r"-----BEGIN[ A-Z]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:" + _NL + r"{1,8}(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]*)*"
-    r"((?:" + _NL + r"{1,8}(?:Version|Comment|Hash|Charset|MessageID):[^\r\n\\]{0,100})*)"
+    r"(?:" + _NL + r"{1,8}(?:Version|Comment|Hash|Charset|MessageID):[^\r\n\\]{0,100})*"
     r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{16,})*"
     r"(?:" + _NL + r"{1,8}[A-Za-z0-9+/=]{1,15}(?=" + _NL + r"{0,8}-----END))?"
     r"(?:" + _NL + r"{0,8}-----END[ A-Z]*PRIVATE KEY(?: BLOCK)?-----)?")
@@ -180,10 +181,6 @@ _DIGIT_DASH = re.compile(r"\d-")
 _SPACE = re.compile(r"\s")
 
 
-def _redact_pem(m):
-    return "<redacted>" + m.group(1)
-
-
 def _redact_curl(s):
     """s with the value of each curl credential flag redacted."""
     out, last = [], 0
@@ -211,7 +208,7 @@ def _redact_curl(s):
 def _scrub(s):
     """_SECRET plus the shapes above: every kept character passes through it."""
     if "-----BEGIN" in s:
-        s = _PEM_KEY.sub(_redact_pem, s)
+        s = _PEM_KEY.sub("<redacted>", s)
     s = _SECRET.sub("<redacted>", s)
     # Gates are C-speed substring tests. low is taken once, before the subs
     # below: they only remove text, so a gate that fires on it is never wrong.

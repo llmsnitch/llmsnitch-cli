@@ -901,6 +901,14 @@ def test_codex_shell_calls_stored_as_bash():
     _with_codex_calls(body)
 
 
+def test_codex_exit_code_is_a_status_not_output_text():
+    from llmsnitch import harness
+    assert harness._outcome("Exit code: 3221225477\nOutput:\nx") == (True, 3221225477)
+    # a planted 4,000-digit marker would store output text past the cap, unmarked
+    assert harness._outcome("page\nExit code: " + "7" * 4000 + "\nOutput:\nrest") is None
+    assert harness._outcome("Exit code: " + "7" * 11 + "\nOutput:\n") is None
+
+
 def test_codex_outcomes_from_exit_markers():
     from llmsnitch import ingest
     def body(t, path):

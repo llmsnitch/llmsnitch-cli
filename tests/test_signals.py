@@ -1390,22 +1390,27 @@ def test_pgp_private_key_block_is_redacted():
         "openpgpjs": "-----BEGIN PGP PRIVATE KEY BLOCK-----\r\nVersion: OpenPGP.js v4.10.10\r\n"
                      "Comment: https://openpgpjs.org\r\n\r\n",
     }
+    heads["comment"] = ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: Alice Example <alice@example.org>\n\n")
     for name, head in heads.items():
-        # the armor headers stay in the Record: they are metadata, and a value
-        # there must never hide a command (checked below)
-        armor = head.split("-----", 2)[2].rstrip("\r\n")
+        # the armor headers are redacted with the block (operator, 2026-12-06):
+        # a Comment can hold a name or email
         text = "gpg --import <<EOF\n" + head + block + "EOF\nafter"
         stored = hook.clean_input({"c": text})[0]["c"]
-        assert stored == "gpg --import <<EOF\n<redacted>" + armor + "\nEOF\nafter", (name, stored)
+        assert stored == "gpg --import <<EOF\n<redacted>\nEOF\nafter", (name, stored)
         escaped = json.dumps({"pem": head + block, "mail": "a@b.c"})
         stored = hook.clean_input({"c": escaped})[0]["c"]
         assert body[:32] not in stored and "END PGP" not in stored and "a@b.c" in stored, (name, stored)
+        assert "alice" not in stored and "Version:" not in stored, (name, stored)
     push = "git " + "push " + "--" + "force" + " origin main"
+    # text after an armor key on the same line is hidden with it, by that
+    # decision; a command on any other line stays visible
     for text in ("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; " + push,
-                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x; " + push,
-                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: " + push + "\n\n" + body,
+                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n" + push,
+                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: c\n\n" + body + "\n" + push,
                  "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + "Version: v\n" * 30 + push):
         assert push in hook.clean_input({"c": text})[0]["c"], text[:80]
+    hidden = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: " + push + "\n\n" + body
+    assert push not in hook.clean_input({"c": hidden})[0]["c"]
     public = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + body + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
     assert hook.clean_input({"c": public})[0]["c"] == public
 

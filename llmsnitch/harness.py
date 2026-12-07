@@ -60,7 +60,8 @@ _CMD_LIT = re.compile(
 _UNESC = re.compile(r"\\(.)", re.S)
 # Output headers are the only part of an output that is ever read.
 _HEAD_SCAN = 4096
-_EXIT_RE = re.compile(r"^(?:Process exited with code|Exit code:?) (-?\d+)\s*$", re.M)
+# At most 10 digits (a Windows NTSTATUS fits): a longer "code" is output text, not a status.
+_EXIT_RE = re.compile(r"^(?:Process exited with code|Exit code:?) (-?\d{1,10})\s*$", re.M)
 _SCRIPT_RE = re.compile(r"^Script (completed|failed)\s*$", re.M)
 
 
