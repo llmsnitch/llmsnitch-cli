@@ -27,6 +27,8 @@ import sys
 import time
 from datetime import datetime
 
+import llmsnitch
+
 from . import __version__, gate, hook, scan, setup_cmd, store
 
 
@@ -127,6 +129,8 @@ def cmd_show(token, out):
     if s["harness"] == "claude-code":
         from . import witness
         out.write(witness.session_line(sid) + "\n")
+    builds = store.read_meta(sid).get("builds")
+    out.write("build     " + (", ".join(builds) if builds else "build not recorded") + "\n")
     if s.get("signals_partial"):   # honest degradation (contract C4)
         out.write(f"health    partial — {s['signals_partial']}\n")
     if s.get("total_tokens"):
@@ -196,7 +200,7 @@ def main(argv=None):
         from . import patrol
         return patrol.run("--write" in argv, out)
     if cmd in ("--version", "version"):
-        out.write(f"llmsnitch {__version__}\n")
+        out.write(f"llmsnitch {__version__} (build {llmsnitch.build_id()})\n")
         return 0
     out.write(__doc__)
     return 0 if cmd in ("help", "-h", "--help") else 2

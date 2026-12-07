@@ -27,6 +27,8 @@ import stat
 from importlib.metadata import distributions
 from pathlib import Path
 
+import llmsnitch
+
 from . import bulletin, intake, store
 from .scan import _Parser
 
@@ -292,7 +294,8 @@ def run_audit():
         if not isinstance(it.get("ts"), (int, float)):
             it["ts"] = 0.0
     bl, note = bulletin.load()
-    meta = {"intakes": len(intakes), "envs": 0, "bulletin_age_days": None}
+    meta = {"intakes": len(intakes), "envs": 0, "bulletin_age_days": None,
+            "build": llmsnitch.build_id()}
     if bl is None:
         return meta, [], note
     meta["bulletin_age_days"] = bulletin.age_days(bl.get("meta") or {})
@@ -383,7 +386,7 @@ def to_text(meta, findings):
     age = meta.get("bulletin_age_days")
     age_s = f"{age:.1f}d" if age is not None else "unknown"
     lines = [f"dep-audit: {meta['intakes']} intakes, {meta['envs']} envs, "
-             f"bulletin age {age_s}"]
+             f"bulletin age {age_s}, build {meta.get('build')}"]
     if meta.get("notify_routed") is False:
         lines.append("note: notify layer unavailable — findings shown here only")
     if not findings:

@@ -12,6 +12,8 @@ import json
 import os
 import re
 
+import llmsnitch
+
 from . import harness, store
 from .hook import _clean
 
@@ -72,7 +74,7 @@ def _write_session(name, path, parsed):
             f.write(json.dumps(r, separators=(",", ":")) + "\n")
     store._chmod_private(ev_path)
     models = parsed["models"]
-    store.write_meta(sid, {
+    meta = {
         "v": 1, "session_id": sid, "harness": name,
         "native_id": _clean(str(parsed.get("native_id") or "")),
         "cwd": _clean(str(parsed.get("cwd") or "")),
@@ -85,7 +87,13 @@ def _write_session(name, path, parsed):
         "error_count": parsed.get("error_count", 0),
         "signals_partial": parsed.get("signals_partial"),
         "src": src,
-    })
+        "builds": store.read_meta(sid).get("builds"),
+    }
+    try:
+        store.add_build(meta, llmsnitch.build_id())
+    except Exception:  # noqa: BLE001 — an unreadable package must not block ingest
+        pass
+    store.write_meta(sid, meta)
 
 
 def sweep():

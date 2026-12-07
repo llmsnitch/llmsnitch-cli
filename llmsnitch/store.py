@@ -116,6 +116,16 @@ def read_meta(session_id):
         return {}
 
 
+def add_build(meta, build):
+    """Append `build` to meta["builds"] (first-seen order) unless it is already
+    the last entry. A malformed existing field is replaced."""
+    builds = meta.get("builds")
+    builds = [b for b in builds if isinstance(b, str)] if isinstance(builds, list) else []
+    if not builds or builds[-1] != build:
+        builds.append(build)
+    meta["builds"] = builds
+
+
 def iter_events(session_id):
     p = sessions_root() / _safe_sid(session_id) / "events.ndjson"
     try:

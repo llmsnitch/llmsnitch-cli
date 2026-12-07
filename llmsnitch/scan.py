@@ -27,6 +27,8 @@ import re
 import time
 from pathlib import Path
 
+import llmsnitch
+
 from . import hook, scanrules, store
 
 _SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
@@ -877,7 +879,8 @@ def run_scan(roots=None, rebaseline=False, trigger="manual"):
             "files_scanned": files_scanned, "files_skipped": skipped,
             "findings_by_severity": by_sev, "trigger": trigger,
             "findings_waived": sum(1 for f in findings if f.get("waived")),
-            "ruleset_sha256": scanrules.ruleset_sha256()}
+            "ruleset_sha256": scanrules.ruleset_sha256(),
+            "build": llmsnitch.build_id()}
 
     store._mkdir_private(d)
     nd = d / "findings.ndjson"
@@ -944,10 +947,15 @@ def _drift_group(art):
     return None
 
 
+def _build_label(build):
+    return f"build {build}" if build else "build not recorded"
+
+
 def to_text(meta, findings):
     real = [f for f in findings if not f.get("resolved")]
     lines = [f"scan {meta['scan_id']}: {meta['files_scanned']} files, "
-             f"{meta['files_skipped']} skipped"]
+             f"{meta['files_skipped']} skipped, "
+             f"{_build_label(meta.get('build'))}"]
     if meta.get("notify_routed") is False:
         lines.append("note: notify layer unavailable — "
                      "findings ledgered here only")

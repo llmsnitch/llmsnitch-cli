@@ -12,6 +12,8 @@ import re
 import sys
 import unicodedata
 
+import llmsnitch
+
 from . import store, transcript
 
 # Common credential shapes. Redaction happens at capture time — a secret that
@@ -180,6 +182,10 @@ def _finalize(sid, payload):
             meta["total_tokens"] = transcript.total_tokens(totals)
             meta["models"] = sorted(totals)
             meta["tokens_by_model"] = totals
+    try:
+        store.add_build(meta, llmsnitch.build_id())
+    except Exception:   # noqa: BLE001 — a build we cannot compute stays unrecorded
+        pass
     store.write_meta(sid, meta)
 
 

@@ -7,3 +7,32 @@ package, there is no urllib/socket/http import anywhere.
 """
 
 __version__ = "0.1.0"
+
+_builds = {}
+
+
+def build_id(roots=None):
+    """First 12 hex of a SHA-256 over every source file of the shipped packages
+    (path and bytes, sorted by path; bytecode caches excluded). `roots` defaults
+    to the installed `llmsnitch` and `fs_coil`; computed once per process."""
+    import hashlib
+    import os
+    from pathlib import Path
+    if roots is None:
+        here = Path(__file__).resolve().parent
+        roots = [here, here.parent / "fs_coil"]
+    key = tuple(str(r) for r in roots)
+    if key not in _builds:
+        h = hashlib.sha256()
+        for root in roots:
+            root = Path(root)
+            files = []
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+                files += [Path(dirpath) / f for f in filenames
+                          if not f.endswith((".pyc", ".pyo"))]
+            for p in sorted(files, key=lambda p: p.relative_to(root).as_posix()):
+                h.update(f"{root.name}/{p.relative_to(root).as_posix()}\0".encode())
+                h.update(p.read_bytes())
+        _builds[key] = h.hexdigest()[:12]
+    return _builds[key]
