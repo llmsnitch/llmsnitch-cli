@@ -234,6 +234,55 @@ def summarize(session_id):
     }
 
 
+# Capture kinds a hook-recorded harness can lack: kind -> (label, matcher).
+_CAPTURE = {
+    "failures": ("failures", lambda ev: ev.get("event") == "PostToolUseFailure"),
+    "denials": ("permission denials", lambda ev: ev.get("event") == "PermissionDenied"),
+    "call ids": ("call ids", lambda ev: ev.get("event") == "PreToolUse"
+                 and bool(ev.get("tool_use_id"))),
+}
+
+
+def record_bounds():
+    """What the Record itself shows it could not have seen, computed on read
+    (one pass, no cache). Returns (starts, observed):
+      starts   {kind: earliest ts} over claude-code sessions, for each capture
+               kind that appears at all;
+      observed {harness: {"errors": bool, "denied": bool}}, True when that
+               counter is non-zero in at least one session of the harness."""
+    starts, observed = {}, {}
+    for sid, _ in list_sessions():
+        s = summarize(sid)
+        h = observed.setdefault(s["harness"], {"errors": False, "denied": False})
+        h["errors"] = h["errors"] or bool(s["errors"])
+        h["denied"] = h["denied"] or bool(s["denied"])
+        if s["harness"] != "claude-code":
+            continue
+        for ev in iter_events(sid):
+            ts = ev.get("ts")
+            if not isinstance(ts, (int, float)):
+                continue
+            for kind, (_, match) in _CAPTURE.items():
+                if match(ev) and ts < starts.get(kind, ts + 1):
+                    starts[kind] = ts
+    return starts, observed
+
+
+def capture_gaps(starts, kinds, window_start):
+    """`partial — ...` lines for each kind in `kinds` first captured after
+    `window_start`, or never captured."""
+    lines = []
+    for kind in kinds:
+        label = _CAPTURE[kind][0]
+        first = starts.get(kind)
+        if first is None:
+            lines.append(f"partial — {label} never captured")
+        elif first > window_start:
+            day = time.strftime("%Y-%m-%d", time.localtime(first))
+            lines.append(f"partial — {label} not captured before {day}")
+    return lines
+
+
 def now():
     return time.time()
 

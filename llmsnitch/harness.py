@@ -110,9 +110,8 @@ def parse_codex(path):
     return {"native_id": native_id, "cwd": cwd, "provider": provider,
             "models": models, "events": events, "error_count": errors,
             "started_at": first, "ended_at": last,
-            "signals_partial": ("codex records tool errors only for MCP calls "
-                                "and patch-apply; shell tool results carry no "
-                                "error flag")}
+            "signals_partial": ("codex tool errors are not derived from "
+                                "current Ledger files")}
 
 
 def src_info(path):

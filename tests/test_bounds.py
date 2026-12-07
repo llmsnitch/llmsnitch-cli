@@ -225,5 +225,243 @@ def test_depaudit_states_its_build_in_text_and_json():
     _with_depaudit_store(body)
 
 
+# --- slice B: verdict headers, capture start dates, not observed -------------
+
+_T0 = 1_760_000_000.0     # fixed epoch for seeded rows
+_DAY = 86400.0
+
+
+def _seed(sid, rows, base=_T0, **meta):
+    """Write rows (event, offset-seconds-from-base, extra) with explicit ts."""
+    from llmsnitch import store
+    for event, off, extra in rows:
+        store.append_event(sid, dict({"ts": base + off, "event": event}, **extra))
+    if meta:
+        store.write_meta(sid, meta)
+
+
+def _calls(n, off=0.0):
+    return [("PostToolUse", off + i, {"tool": "Bash", "error": False}) for i in range(n)]
+
+
+def _check(cfg=None):
+    from llmsnitch import gate
+    buf = io.StringIO()
+    rc = gate.cmd_check(dict(gate.DEFAULTS, **(cfg or {})), buf, settings_path="/nonexistent")
+    return rc, buf.getvalue()
+
+
+def test_check_states_build_and_denominators():
+    def body(t):
+        _seed("s1", _calls(3))
+        _seed("s2", _calls(4, 100))
+        with _running("aaaaaaaaaaaa"):
+            rc, text = _check({"range": "all"})
+        assert rc == 0
+        assert "2 session(s), 7 tool call(s), build aaaaaaaaaaaa" in text, text
+    _with_tmp_store(body)
+
+
+def _date(off):
+    from datetime import datetime
+    return datetime.fromtimestamp(_T0 + off).strftime("%Y-%m-%d")
+
+
+def _failure(off):
+    return ("PostToolUseFailure", off, {"tool": "Bash", "error": True})
+
+
+def test_check_failures_partial_when_window_starts_before_first_failure():
+    def body(t):
+        _seed("s1", _calls(2))
+        _seed("s2", _calls(2, 5 * _DAY) + [_failure(5 * _DAY + 10)])
+        rc, text = _check({"range": "all", "max_tool_fail_rate": 100.0, "health_floor": 0})
+        assert rc == 0
+        want = f"partial — failures not captured before {_date(5 * _DAY + 10)}\n"
+        assert want in text, text
+    _with_tmp_store(body)
+
+
+def test_check_no_failures_line_when_window_is_after_first_failure():
+    def body(t):
+        _seed("s1", _calls(1) + [_failure(5)])
+        _seed("s2", _calls(2, 5 * _DAY))
+        rc, text = _check({"range": "latest"})   # judges s2 only, which starts later
+        assert rc == 0
+        assert "failures" not in text, text
+    _with_tmp_store(body)
+
+
+def test_check_failures_never_captured():
+    def body(t):
+        _seed("s1", _calls(2))
+        rc, text = _check()
+        assert rc == 0
+        assert "partial — failures never captured\n" in text, text
+    _with_tmp_store(body)
+
+
+def test_check_zero_calls_prints_partial_and_still_passes():
+    def body(t):
+        _seed("s1", [("Stop", 0, {})])
+        rc, text = _check()
+        assert rc == 0
+        assert "partial — no tool calls judged\n" in text, text
+    _with_tmp_store(body)
+
+
+def _list():
+    from llmsnitch import cli
+    buf = io.StringIO()
+    assert cli.cmd_list(buf) == 0
+    return buf.getvalue()
+
+
+def _row(text, sid):
+    return next(l for l in text.splitlines() if l.startswith(sid[:8]))
+
+
+def test_not_observed_errors_in_show_list_and_check_then_lifts():
+    def body(t):
+        _seed("codex-a", [("session_start", 0, {})], harness="codex",
+              error_count=0, started_at=_T0)
+        show = _show("codex-a")
+        assert "errors not observed" in show and "0 errors" not in show, show
+        assert _row(_list(), "codex-a").split()[5] == "-", _list()   # ERR column
+        _rc, text = _check({"range": "all"})
+        assert "partial — errors not observed for codex" in text, text
+        # one codex session with an error lifts the label everywhere
+        _seed("codex-b", [("session_start", 5, {})], harness="codex",
+              error_count=1, started_at=_T0 + 5)
+        assert "errors not observed" not in _show("codex-a"), _show("codex-a")
+        assert _row(_list(), "codex-a").split()[5] == "0", _list()
+        assert "errors not observed" not in _check({"range": "all"})[1]
+    _with_tmp_store(body)
+
+
+def _rules(*argv):
+    from llmsnitch import rules
+    buf = io.StringIO()
+    rc = rules.cmd_rules(list(argv), buf, config_path="/nonexistent")
+    return rc, buf.getvalue()
+
+
+def _pre(off, tid="t1"):
+    extra = {"tool": "Bash", "input": {"command": "ls"}}
+    if tid:
+        extra["tool_use_id"] = tid
+    return ("PreToolUse", off, extra)
+
+
+def test_rules_states_build_and_denominators():
+    import time
+    def body(t):
+        now = time.time()
+        _seed("s1", [_pre(-60, "a"), _pre(-50, "b")], base=now)
+        _seed("s2", [_pre(-40, "c")], base=now)
+        _seed("s3", [_pre(-9 * _DAY, "d")], base=now)    # outside the 7d window
+        with _running("aaaaaaaaaaaa"):
+            rc, text = _rules()
+        assert rc == 0
+        assert "audited 2 session(s), 3 tool call(s), build aaaaaaaaaaaa" in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_capture_start_lines_follow_the_window():
+    import time
+    from datetime import datetime
+    def body(t):
+        now = time.time()
+        first = now - 3 * _DAY
+        day = datetime.fromtimestamp(first).strftime("%Y-%m-%d")
+        _seed("s1", [_pre(0, "a"), ("PostToolUseFailure", 1, {"tool": "Bash", "tool_use_id": "a", "error": True}),
+                     ("PermissionDenied", 2, {"tool": "Bash", "tool_use_id": "b"})], base=first)
+        _rc, text = _rules()                      # 7d window starts before the 3d-old rows
+        for label in ("call ids", "failures", "permission denials"):
+            assert f"partial — {label} not captured before {day}\n" in text, text
+        _rc, text = _rules("--since", "1d")       # window lies after every start date
+        assert "partial" not in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_never_captured_kinds():
+    import time
+    def body(t):
+        _seed("s1", [_pre(-5, tid=None)], base=time.time())
+        _rc, text = _rules()
+        for label in ("call ids", "failures", "permission denials"):
+            assert f"partial — {label} never captured\n" in text, text
+    _with_tmp_store(body)
+
+
+def test_witness_states_its_build_on_clean_and_breach():
+    from tests import test_witness as tw
+    def clean(t):
+        tw.clean_session(t, tw.T0())
+        with _running("aaaaaaaaaaaa"):
+            rc, out = tw.cmd([])
+        assert rc == 0 and out.startswith("[OK] 1 session(s) witnessed: 2 turns, 2 calls"), out
+        assert out.splitlines()[0].endswith(", build aaaaaaaaaaaa"), out
+    def breach(t):
+        tw.nohook_session(t, tw.T0())
+        with _running("aaaaaaaaaaaa"):
+            rc, out = tw.cmd([])
+        assert rc == 1, out
+        first = out.splitlines()[0]
+        assert first.startswith("[BREACH]") and first.endswith(", build aaaaaaaaaaaa"), out
+    tw.w(clean)
+    tw.w(breach)
+
+
+def test_list_and_show_say_first_event():
+    def body(t):
+        _seed("s1", _calls(1))
+        assert "FIRST EVENT" in _list() and "STARTED" not in _list(), _list()
+        assert "first event " in _show("s1") and "started" not in _show("s1"), _show("s1")
+    _with_tmp_store(body)
+
+
+def test_codex_partial_note_states_errors_not_derived_from_ledger():
+    from llmsnitch import ingest
+    def body(t, fx):
+        ingest.sweep()
+        note = _meta(t, _CODEX_SID)["signals_partial"]
+        assert "tool errors are not derived from current Ledger files" in note, note
+        assert "health    partial — " + note in _show(_CODEX_SID)
+    _with_codex_fixture(body)
+
+
+def test_json_meta_carries_partial_list():
+    from llmsnitch import depaudit
+    from llmsnitch import scan
+    def scan_body(t):
+        rc, text = _scan(t, "--format", "json")
+        assert json.loads(text)["meta"]["partial"] == [], text
+        real = scan._route_to_notifier
+        scan._route_to_notifier = lambda findings: False
+        try:
+            rc, text = _scan(t, "--format", "json")
+        finally:
+            scan._route_to_notifier = real
+        assert json.loads(text)["meta"]["partial"] == [
+            "notify layer unavailable — findings ledgered here only"], text
+    def dep_body(t, delivered, errors):
+        _write_bulletin(t, [])
+        out = io.StringIO()
+        assert depaudit.cmd_depaudit(["--format", "json"], out) == 0
+        assert json.loads(out.getvalue())["meta"]["partial"] == []
+        real = depaudit._route_to_notifier
+        depaudit._route_to_notifier = lambda findings: False
+        try:
+            out = io.StringIO()
+            depaudit.cmd_depaudit(["--format", "json"], out)
+        finally:
+            depaudit._route_to_notifier = real
+        assert json.loads(out.getvalue())["meta"]["partial"] == [
+            "notify layer unavailable — findings shown here only"], out.getvalue()
+    _with_tmp_store(scan_body)
+    _with_depaudit_store(dep_body)
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

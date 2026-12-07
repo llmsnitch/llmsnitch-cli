@@ -26,6 +26,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import llmsnitch
+
 from . import store
 
 HOOK_MARK = "llmsnitch hook "
@@ -541,10 +543,10 @@ def _render(rep, out):
         paren = f" ({nc:,} not comparable for the call test)" if nc else ""
         tag = "[ERROR]" if nu else "[OK]"
         out.write(f"{tag} {rep['sessions']:,} session(s) witnessed: {rep['turns']:,} turns, "
-                  f"{rep['calls']:,} calls{paren}\n{unreadable}")
+                  f"{rep['calls']:,} calls{paren}, build {llmsnitch.build_id()}\n{unreadable}")
         return 2 if nu else 0
     out.write(f"[BREACH] {len(fs):,} Unwitnessed work finding(s) in "
-              f"{rep['sessions']:,} Claude Code session(s)\n")
+              f"{rep['sessions']:,} Claude Code session(s), build {llmsnitch.build_id()}\n")
     for f in fs:
         out.write("\n" + "\n".join(_finding_lines(f)) + "\n")
     if nc:

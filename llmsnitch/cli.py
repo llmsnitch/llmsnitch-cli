@@ -96,14 +96,16 @@ def cmd_list(out, argv=()):
         return 0
 
     id_col_w = max(max(len(prefixes[sid]) for sid, _ in summaries), 2)
+    _, observed = store.record_bounds()
 
-    out.write(f"{'ID':<{id_col_w}} {'HARNESS':<12} {'STARTED':<17} {'TOOLS':>5} {'ERR':>4} "
+    out.write(f"{'ID':<{id_col_w}} {'HARNESS':<12} {'FIRST EVENT':<17} {'TOOLS':>5} {'ERR':>4} "
               f"{'HEALTH':>6} ENDED\n")
     for sid, s in summaries:
         h = gate.health(s["tool_calls"], s["errors"])
         pfx = prefixes[sid]
+        err = s["errors"] if observed[s["harness"]]["errors"] else "-"
         out.write(f"{pfx:<{id_col_w}} {s['harness'][:12]:<12} {_fmt_ts(s['started_at']):<17} "
-                  f"{s['tool_calls']:>5} {s['errors']:>4} {h:>6}  "
+                  f"{s['tool_calls']:>5} {err:>4} {h:>6}  "
                   f"{'yes' if s['ended'] else 'live'}\n")
     return 0
 
@@ -120,11 +122,14 @@ def cmd_show(token, out):
         out.write(f"[ERROR] no such session: {token}\n")
         return 2
     s = store.summarize(sid)
+    _, observed = store.record_bounds()
+    seen = observed[s["harness"]]
+    errors = f"{s['errors']} errors" if seen["errors"] else "errors not observed"
     out.write(f"session   {s['session_id']}\n"
               f"harness   {s['harness']}\n"
-              f"started   {_fmt_ts(s['started_at'])}   "
+              f"first event {_fmt_ts(s['started_at'])}   "
               f"duration {s['duration_s']}s   ended: {s['ended']}\n"
-              f"tools     {s['tool_calls']} calls, {s['errors']} errors, "
+              f"tools     {s['tool_calls']} calls, {errors}, "
               f"health {gate.health(s['tool_calls'], s['errors'])}\n")
     if s["harness"] == "claude-code":
         from . import witness
@@ -136,7 +141,8 @@ def cmd_show(token, out):
     if s.get("total_tokens"):
         out.write(f"tokens    {s['total_tokens']}\n")
     if s.get("denied") or s.get("interrupted"):
-        out.write(f"access    denied {s.get('denied', 0)}, "
+        denied = s.get("denied", 0) if seen["denied"] else "not observed"
+        out.write(f"access    denied {denied}, "
                   f"interrupted {s.get('interrupted', 0)}\n")
     if s.get("agents"):
         parts = ", ".join(f"{k}={v}" for k, v in sorted(s["agents"].items()))

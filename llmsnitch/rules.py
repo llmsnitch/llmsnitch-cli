@@ -11,6 +11,8 @@ import re
 import time
 from datetime import datetime
 
+import llmsnitch
+
 from . import gate, store
 
 DEFAULT_RULES = [
@@ -200,6 +202,15 @@ def check_events(rules, events):
     return breaches
 
 
+def _write_bounds(out, n_sessions, n_calls, window_start):
+    out.write(f"audited {n_sessions} session(s), {n_calls} tool call(s), "
+              f"build {llmsnitch.build_id()}\n")
+    starts, _ = store.record_bounds()
+    for line in store.capture_gaps(starts, ("call ids", "failures", "denials"),
+                                   window_start):
+        out.write(line + "\n")
+
+
 def cmd_rules(argv, out, config_path=None):
     """Entry point for `llmsnitch rules`. Returns exit code."""
     window_secs = _DEFAULT_WINDOW
@@ -237,10 +248,15 @@ def cmd_rules(argv, out, config_path=None):
     n_breach_sessions = 0
     sev_counts = {"high": 0, "medium": 0, "low": 0}
     actionable = False  # any medium/high breach with ran or unknown outcome
+    n_sessions = n_calls = 0
 
     for sid, _mtime in sessions:
         meta = store.read_meta(sid)
         evs = list(store.iter_events(sid))
+        calls = sum(1 for e in evs if e.get("event") == "PreToolUse"
+                    and (e.get("ts") or 0) >= cutoff)
+        n_calls += calls
+        n_sessions += 1 if calls else 0
         windowed = [b for b in check_events(loaded, evs) if b["ts"] >= cutoff]
         if not windowed:
             continue
@@ -260,10 +276,12 @@ def cmd_rules(argv, out, config_path=None):
 
     if n_breach_sessions == 0:
         out.write("[OK] no rule breaches in window\n")
+        _write_bounds(out, n_sessions, n_calls, cutoff)
         return 0
 
     parts = [f"{v} {k}" for k, v in sev_counts.items() if v]
     out.write(f"{n_breach_sessions} session(s) with breaches: {', '.join(parts)}\n")
+    _write_bounds(out, n_sessions, n_calls, cutoff)
     return 1 if actionable else 0
 
 

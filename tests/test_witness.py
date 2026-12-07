@@ -21,6 +21,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
+import llmsnitch  # noqa: E402
 from llmsnitch import witness  # noqa: E402
 from tests._seams import rows as _rows, run, with_tmp  # noqa: E402
 
@@ -160,7 +161,8 @@ def test_turn_test_witnessed_clean():
         assert rep["not_comparable"] == [], rep
         rc, out = cmd([])
         assert rc == 0, out
-        assert out == "[OK] 1 session(s) witnessed: 2 turns, 2 calls\n", out
+        assert out == ("[OK] 1 session(s) witnessed: 2 turns, 2 calls, build "
+                       f"{llmsnitch.build_id()}\n"), out
     w(go)
 
 
@@ -380,7 +382,8 @@ def test_not_comparable_without_ids():
         rc, out = cmd([s[:8]])
         assert rc == 0, out
         assert out == ("[OK] 1 session(s) witnessed: 1 turns, 0 calls "
-                       "(1 not comparable for the call test)\n"), out
+                       "(1 not comparable for the call test), build "
+                       f"{llmsnitch.build_id()}\n"), out
     w(go)
 
 

@@ -15,6 +15,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+import llmsnitch
+
 from . import store
 
 EXIT_PASS, EXIT_BREACH, EXIT_OPERATIONAL = 0, 1, 2
@@ -144,6 +146,19 @@ def cmd_check(cfg, out, settings_path=None):
                   f"tool failures and denials go unrecorded; "
                   f"re-run `llmsnitch setup --write` from a plain terminal\n")
 
+    calls = sum(s["tool_calls"] for s in summaries)
+    out.write(f"checked {len(summaries)} session(s), {calls} tool call(s), "
+              f"build {llmsnitch.build_id()}\n")
+    if calls == 0:
+        out.write("partial — no tool calls judged\n")
+    starts, observed = store.record_bounds()
+    for h in sorted({s["harness"] for s in summaries}):
+        if not observed[h]["errors"]:
+            out.write(f"partial — errors not observed for {h}\n")
+    if any(s["harness"] == "claude-code" for s in summaries):
+        window_start = min(s["started_at"] or 0 for s in summaries)
+        for line in store.capture_gaps(starts, ("failures",), window_start):
+            out.write(line + "\n")
     verdict, findings = evaluate(cfg, summaries)
     # Honest disablement (contract C4): a health verdict computed over a
     # knowingly-incomplete error signal must say so, pass or breach.
