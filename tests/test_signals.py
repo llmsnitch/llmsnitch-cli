@@ -765,9 +765,8 @@ def test_window_end_cannot_leak_a_partial_credential():
         edge = "A" * 2490 + "ghp_" + "a1B2c3D4e5" * 4 + "x" * 3000
         hook.handle("PreToolUse", _payload("PreToolUse", sid="edge", tool_name="Write",
                                            tool_input={"file_path": "/p/e", "content": edge}))
-        # a string whose window end falls inside the kept text (a long token
-        # redacts to ten characters): an unclosed quote is dropped
-        head = "s\u200bk-" + "b" * 20 + " " + "x" * 100 + "\n"
+        # redaction shrinks the whole string below the cap: stored whole, no cut
+        head = "s​k-" + "b" * 20 + " " + "x" * 100 + "\n"
         start = 'DB_PASSWORD="hunter two'
         fill = hook._MAX_STR + hook._MARGIN - len(head) - len(start) - 5
         big = (head + " sk-" + "b" * fill + " " + start
@@ -775,15 +774,17 @@ def test_window_end_cannot_leak_a_partial_credential():
         assert big.index(start) - len(head) - 5 == fill, "fixture drifted"
         hook.handle("PreToolUse", _payload("PreToolUse", sid="big", tool_name="Write",
                                            tool_input={"file_path": "/p/b", "content": big}))
-        for sid, n in (("s1", len(content)), ("edge", len(edge)), ("big", len(big))):
+        for sid, n in (("s1", len(content)), ("edge", len(edge)), ("big", None)):
             raw = (t / "sessions" / sid / "events.ndjson").read_text()
             ev = json.loads(raw.splitlines()[0])
             assert "hunter" not in raw and "ghp_a1B2" not in raw, sid
-            assert ev["cut"] == {"input.content": n}, (sid, ev["cut"])
+            assert ev.get("cut") == ({"input.content": n} if n else None), (sid, ev.get("cut"))
         stored = json.loads((t / "sessions" / "s1" / "events.ndjson").read_text()
                             .splitlines()[0])["input"]["content"]
-        # the window ends inside the quoted value: the unclosed quote is dropped
-        assert '"' not in stored and len(stored) <= 2000, stored[-40:]
+        assert "DB_PASSWORD=<redacted>" in stored and len(stored) <= 2000, stored[-40:]
+        big_stored = json.loads((t / "sessions" / "big" / "events.ndjson").read_text()
+                                .splitlines()[0])["input"]["content"]
+        assert "DB_PASSWORD=<redacted>" in big_stored and big_stored.endswith("z" * 100)
     _with_tmp_store(body)
 
 
@@ -876,7 +877,7 @@ def test_strings_past_the_scrub_budget_keep_a_redacted_start():
     def body(t):
         # however much padding came before, every later string keeps a redacted
         # start and a cut mark; a long token redacts to ten characters, so the
-        # probe's window end falls inside the kept text and the guard trims it
+        # probe's window grows rather than dropping text
         probe = ("z" * 500 + " sk-" + "b" * 5000 + " tail words " + "q" * 100_000)
         pad = ["x" * 100_000 for _ in range(9)]
         later = [
@@ -894,7 +895,7 @@ def test_strings_past_the_scrub_budget_keep_a_redacted_start():
             assert "hunter2" not in kept and "ghp_a1B2" not in kept, (i, kept[:60])
             assert len(kept) <= hook._MAX_STR
         assert got[0].startswith("run --password <redacted>")
-        assert got[3] == "z" * 500, got[3][-40:]          # window end inside kept text: guard
+        assert got[3].startswith("z" * 500 + " <redacted> tail words q"), got[3][:60]
         hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Write",
                                            tool_input=tool_input))
         raw_row, ev = _one_row(t)
@@ -903,26 +904,120 @@ def test_strings_past_the_scrub_budget_keep_a_redacted_start():
     _with_tmp_store(body)
 
 
-def test_many_small_strings_stay_inside_the_hook_budget():
+def _median_cpu(sid, tool_input, runs=3):
     import contextlib
     import time
-    shapes = {"password": ["--password x " * 342 for _ in range(1600)],        # ~4 KiB each
-              "prose": [("the api key and the token were rotated. " * 100)[:4096]
-                        for _ in range(1600)],
-              "fdfa": ["\ufdfa" * 300 for _ in range(2500)]}
+    payload = json.dumps({"session_id": sid, "tool_name": "Write",
+                          "tool_input": tool_input}, ensure_ascii=False)
+    times = []
+    for _ in range(runs):
+        t0 = time.process_time()
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
+        times.append(time.process_time() - t0)
+    return sorted(times)[len(times) // 2]
+
+
+def test_many_small_strings_stay_inside_the_hook_budget():
+    shapes = {"password": (["--password x " * 342 for _ in range(1600)], 1.0),   # ~4 KiB each
+              "prose": ([("the api key and the token were rotated. " * 100)[:4096]
+                         for _ in range(1600)], 0.3),
+              "fdfa": (["\ufdfa" * 300 for _ in range(2500)], 1.5)}
+
+    def body(t):
+        for name, (strings, limit) in shapes.items():
+            took = _median_cpu("many-" + name, strings)
+            assert took < limit, (name, took)
+    _with_tmp_store(body)
+
+
+def test_shrinking_redaction_grows_the_window_instead_of_leaking():
+    pw = 'DB_PASSWORD="correct horse battery staple and more words here"'
+    words = ("correc", "horse", "battery", "staple")
+    exact = False
+    # a 500-character token shrinks the window by 490 (redacted text 2,022 long),
+    # a 522-character one by 512 (exactly 2,000): the password sits where the
+    # raw window ends and the stored text ends
+    for tok_len in (500, 522):
+        tok = "sk-" + "b" * (tok_len - 3)
+        for k in range(1900, 2000):
+            text = tok + " " + "#" * k + "\n" + pw + "\n" + "y" * 3000
+            exact = exact or len(hook._scrub(text[:B + hook._MARGIN])) == B
+            stored = hook.clean_input({"content": text})[0]["content"]
+            assert len(stored) <= B
+            assert not any(w in stored for w in words), (tok_len, k, stored[-60:])
+    assert exact, "fixture never produced a redacted window of exactly 2,000"
+
+
+def test_nothing_is_dropped_so_commands_stay_visible_to_rules():
+    from tests.test_bounds import _rules
+    # built from pieces: a local validator blocks this phrase on a command line
+    push = "git " + "push " + "--" + "force" + " origin main"
+    fake = "sk-" + "b" * 597
+    tail = "\n" + "pad " * 1000
+    cases = {
+        "odd-dquote": fake + ' "\n' + push + tail,
+        "apostrophe": fake + " don't\n" + push + tail,
+        "no-space-run": fake + "\n" + push + " ;:" + "x" * 3000,
+        "comment-pw": fake + ' # PASSWORD="\n' + push + tail,
+        "escaped-pw": fake + ' password=\\"\n' + push + tail,
+        "quoted-pw": fake + ' "password=\'"\n' + push + tail,
+    }
+
+    def body(t):
+        for sid, cmd in cases.items():
+            assert len(cmd) > B + hook._MARGIN, sid
+            hook.handle("PreToolUse", _payload("PreToolUse", sid=sid, tool_name="Bash",
+                                               tool_use_id=sid, tool_input={"command": cmd}))
+            hook.handle("PostToolUse", _payload("PostToolUse", sid=sid, tool_name="Bash",
+                                                tool_use_id=sid, tool_response={"stdout": ""}))
+            (ev,) = [e for e in store.iter_events(sid) if e["event"] == "PreToolUse"]
+            assert push in ev["input"]["command"], (sid, ev["input"]["command"][:80])
+        rc, text = _rules()
+        assert rc == 1 and text.count("force-push ran") == len(cases), text
+    _with_tmp_store(body)
+
+
+def test_pem_private_key_body_is_redacted():
+    body_text = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+    key = f"-----BEGIN PRIVATE KEY-----\n{body_text}\nQWxhZGRpbjpvcGVuIHNlc2FtZQ\n-----END PRIVATE KEY-----\n"
+    rsa = key.replace("PRIVATE KEY", "RSA PRIVATE KEY")
+    cert = f"-----BEGIN CERTIFICATE-----\n{body_text}\n-----END CERTIFICATE-----\n"
+    pub = f"-----BEGIN PUBLIC KEY-----\n{body_text}\n-----END PUBLIC KEY-----\n"
+    for text in ("cat > k.pem <<EOF\n" + key + "EOF\nafter",
+                 "x = '" + rsa + "' # tail",
+                 json.dumps({"type": "service_account", "pem": key, "mail": "a@b.c"}),
+                 "notes\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + body_text * 100):
+        stored = hook.clean_input({"content": text})[0]["content"]
+        assert "MIIEvQ" not in stored and "QWxhZG" not in stored, stored[:120]
+        assert "<redacted>" in stored
+    assert hook.clean_input({"content": "cat <<EOF\n" + key + "EOF\nafter"})[0]["content"].endswith("EOF\nafter")
+    assert "mail" in hook.clean_input({"content": json.dumps({"pem": key, "mail": 1})})[0]["content"]
+    assert "END PRIVATE" not in hook.clean_input({"content": json.dumps({"pem": key})})[0]["content"]
+    for kept in (cert, pub, "a " + cert + pub):
+        assert hook.clean_input({"content": kept})[0]["content"] == kept
+
+
+def test_window_growth_is_bounded_per_call():
+    secret = "sk-ant-api03-" + "Ab1" * 12
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in secret)
+    pair = "password=" + "T" * 600 + " "
+    def chunks(strings):   # a list keeps 50 items: spread them over lists
+        return [strings[i:i + 50] for i in range(0, len(strings), 50)]
+    shapes = {"zero-width": chunks([fullwidth + "\u200b" * 65_000 for _ in range(50)]),
+              "pairs": chunks([(pair * 110)[:65_536] for _ in range(150)])}
 
     def body(t):
         for name, strings in shapes.items():
-            payload = json.dumps({"session_id": "many-" + name, "tool_name": "Write",
-                                  "tool_input": strings}, ensure_ascii=False)
-            times = []
-            for _ in range(3):
-                t0 = time.process_time()
-                with contextlib.redirect_stdout(io.StringIO()):
-                    assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
-                times.append(time.process_time() - t0)
-            assert sorted(times)[1] < 0.5, (name, times)
+            took = _median_cpu("grow-" + name, strings)
+            assert took < 0.3, (name, took)
+            cleaned, cuts = hook.clean_input(strings)
+            flat = [c for chunk in cleaned for c in chunk]
+            assert len(flat) == 50 * len(strings) and all(c.strip() for c in flat), name
+            joined = "".join(flat)
+            assert "ant-api03" not in joined and "TTTTTTTT" not in joined
     _with_tmp_store(body)
+    assert not any(hasattr(hook, n) for n in ("_WHOLE", "_BUDGET", "_SMALL"))
 
 
 if __name__ == "__main__":

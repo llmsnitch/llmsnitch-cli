@@ -37,10 +37,18 @@ _SECRET = re.compile(
 # string, never a whole file. PreToolUse rows carry it as "bound"; a row
 # without one predates cut marks.
 _MAX_STR = 2000
-# Redaction window: the raw first _MAX_STR characters plus this raw margin, so
-# a secret straddling the cut is matched in full before the truncation. The
+# Redaction window: the raw first cap characters plus this raw margin, so a
+# secret straddling the cut is matched in full before the truncation. The
 # window is raw, not folded: it costs O(window) however a string is padded.
+# Its end snaps forward to whitespace (at most _SNAP characters) so a long
+# token crossing the end is seen whole. Redaction can shrink the text: when
+# the redacted window leaves fewer than cap + 256 characters, the window
+# doubles (up to _MAX_WINDOW) rather than ever dropping stored text. Growth
+# is paid from one allowance per hook call, so padding cannot multiply the cost.
 _MARGIN = 512
+_SNAP = 4096
+_MAX_WINDOW = 1 << 16
+_GROW_ALLOWANCE = 262_144
 
 # Credential shapes beyond _SECRET, redacted in the same places. Kept apart
 # from _SECRET because scan.py embeds _SECRET to judge config files at rest,
@@ -62,6 +70,11 @@ _FLAG = re.compile(
     r"(--[A-Za-z0-9_-]{0,30}?(?:" + _CRED_NAMES + r")[ \t]+)"
     r"""("[^"\n]+"|'[^'\n]+'|[^\s"'-]\S*)""",
     re.IGNORECASE)
+# The body of a PEM private key, header through END line (or the end of the
+# window); also matches the same block inside a JSON-escaped string. Lives here,
+# not in _SECRET: scan.py embeds _SECRET to judge config files at rest.
+_PEM_KEY = re.compile(r"-----BEGIN[ A-Z]*PRIVATE KEY-----.*?(?:-----END[ A-Z]*PRIVATE KEY-----|\Z)",
+                      re.DOTALL)
 # A dict key that names a credential: its string value is redacted whole.
 _CRED_KEY = re.compile(r"(?:" + _CRED_NAMES + r")\Z", re.IGNORECASE)
 # US SSN: not area 000, 666 or 9xx; not group 00; not serial 0000.
@@ -69,19 +82,24 @@ _SSN = re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?
 # Substrings a text must hold for _ASSIGN / _FLAG to match: a C-speed
 # prefilter, because these patterns cost ~0.1 ms per 2.5 KB when run blind.
 _CRED_HINTS = ("pass", "pwd", "secret", "token", "key")
+_DIGIT_DASH = re.compile(r"\d-")
+_SPACE = re.compile(r"\s")
 
 
 def _scrub(s):
     """_SECRET plus the shapes above: every kept character passes through it."""
+    if "-----BEGIN" in s:
+        s = _PEM_KEY.sub("<redacted>", s)
     s = _SECRET.sub("<redacted>", s)
     if "://" in s and "@" in s:
         s = _URL_CRED.sub("<redacted>", s)
     low = s.lower()
     if any(h in low for h in _CRED_HINTS):
-        s = _ASSIGN.sub(r"\1<redacted>", s)
+        if "=" in s or ":" in s:
+            s = _ASSIGN.sub(r"\1<redacted>", s)
         if "--" in s:
             s = _FLAG.sub(r"\1<redacted>", s)
-    if "-" in s:
+    if _DIGIT_DASH.search(s):
         s = _SSN.sub("<redacted>", s)
     return s
 
@@ -122,11 +140,8 @@ def _canonical(s):
     return unicodedata.normalize("NFKC", s)
 
 
-def _redact(obj, cap):
-    """(kept text, text was lost) for one string."""
-    s = obj[:cap + _MARGIN]
+def _scrub_window(s):
     canon = _canonical(s)
-    red = None
     if canon != s:
         red_c = _scrub(canon)
         if red_c != canon:
@@ -134,19 +149,31 @@ def _redact(obj, cap):
             # fullwidth homoglyph, bidi override). Store the redacted
             # canonical view — losing the original bytes is the right
             # trade for a secret; benign non-ASCII takes the raw path.
-            red = red_c
-    if red is None:
-        red = _scrub(s)
-    truncated = len(obj) > len(s)
-    if truncated and len(red) < cap:
-        # Only here does the window's end fall inside the kept text, where it
-        # can split a credential no pattern then matches: drop the last piece
-        # and anything after an unclosed quote. Never more.
-        red = red[:max(max(red.rfind(c) for c in " \t\n\r\f\v"), 0)]
-        for q in "\"'":
-            if red.count(q) % 2:
-                red = red[:red.rfind(q)]
-    return red[:cap], truncated or len(red) > cap
+            return red_c
+    return _scrub(s)
+
+
+def _redact(obj, cap, room=None):
+    """(kept text, text was lost) for one string. room is the call's shared
+    growth allowance, a one-item list; None means a fresh one."""
+    if room is None:
+        room = [_GROW_ALLOWANCE]
+    n = len(obj)
+    w = cap + _MARGIN
+    prev = None
+    while True:
+        e = n
+        if w < n:
+            m = _SPACE.search(obj, w, w + _SNAP)
+            e = min(n, m.start() if m else w + _SNAP)
+        if prev is not None:
+            room[0] -= e - prev
+        red = _scrub_window(obj[:e])
+        if e >= n or len(red) >= cap + 256 or w >= _MAX_WINDOW or room[0] <= 0:
+            break
+        prev = e
+        w = min(max(w, e) * 2, _MAX_WINDOW)
+    return red[:cap], e < n or len(red) > cap
 
 
 def _is_credential(v):
@@ -157,42 +184,44 @@ def _is_credential(v):
     return isinstance(v, list) and any(isinstance(x, str) and len(x) >= 4 for x in v)
 
 
-def _redact_whole(v, path, cap, cuts, depth):
+def _redact_whole(v, path, cap, cuts, depth, room):
     """A credential value stored as <redacted>. One that is longer than the cap
     is still marked cut with its original length: what it was is not kept."""
     if depth > 6:
         return "<deep>"
     if isinstance(v, list):
-        return [_redact_whole(x, path + (str(i),), cap, cuts, depth + 1)
+        return [_redact_whole(x, path + (str(i),), cap, cuts, depth + 1, room)
                 if _is_credential(x)
-                else _walk(x, cap, path + (str(i),), cuts, depth + 1)
+                else _walk(x, cap, path + (str(i),), cuts, depth + 1, room)
                 for i, x in enumerate(v[:50])]
     if cuts is not None and len(v) > cap:
         cuts[".".join(path)] = len(v)
     return "<redacted>"
 
 
-def _walk(obj, cap, path, cuts, depth=0):
+def _walk(obj, cap, path, cuts, depth=0, room=None):
     """Redacted copy of obj, every string held to cap. When cuts is a dict,
     each string that lost text is recorded in it under its dotted path."""
     if depth > 6:
         return "<deep>"
+    if room is None:
+        room = [_GROW_ALLOWANCE]
     if isinstance(obj, str):
-        red, lost = _redact(obj, cap)
+        red, lost = _redact(obj, cap, room)
         if cuts is not None and lost:
             cuts[".".join(path)] = len(obj)
         return red
     if isinstance(obj, dict):
         out = {}
         for k, v in list(obj.items())[:50]:
-            key = _walk(str(k), 100, path, None, depth + 1)
+            key = _walk(str(k), 100, path, None, depth + 1, room)
             if _CRED_KEY.search(key) and _is_credential(v):
-                out[key] = _redact_whole(v, path + (key,), cap, cuts, depth + 1)
+                out[key] = _redact_whole(v, path + (key,), cap, cuts, depth + 1, room)
             else:
-                out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
+                out[key] = _walk(v, cap, path + (key,), cuts, depth + 1, room)
         return out
     if isinstance(obj, list):
-        return [_walk(v, cap, path + (str(i),), cuts, depth + 1)
+        return [_walk(v, cap, path + (str(i),), cuts, depth + 1, room)
                 for i, v in enumerate(obj[:50])]
     return obj
 

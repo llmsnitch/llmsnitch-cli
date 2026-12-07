@@ -1089,11 +1089,11 @@ def test_clean_keeps_2000_cap_for_other_callers():
     assert len(_clean({"c": "x" * 5000})["c"]) == 2000
 
 
-def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
-    """Only a string longer than the redaction window (the cap plus a fixed raw
-    margin) is truncated before redaction. A long token redacts to ten
-    characters, so the window's end lands inside the kept text; a token cut by
-    that end must not be stored as a fragment."""
+def test_clean_sees_a_token_cut_by_the_window_end_whole():
+    """A string longer than the redaction window (the cap plus a fixed raw
+    margin) is scanned to the next whitespace, and the window grows when
+    redaction leaves less than the cap: a token the window end would cut is
+    matched whole, and no stored text is dropped."""
     from llmsnitch import hook
     from llmsnitch.hook import clean_input
     window = hook._MAX_STR + hook._MARGIN
@@ -1105,7 +1105,8 @@ def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
     out, cuts = clean_input(s)
     assert "<redacted>" in out and "sk-" not in out
     assert "AKIAAAAA" not in out, out[-40:]
-    assert cuts == {"": len(s)}
+    assert out.endswith("<redacted>" + "A" * 499), out[-40:]
+    assert cuts == {}      # redaction shrank the whole string under the cap
     # the same fragment in a string held whole is untouched (nothing matched)
     assert "AKIA" in clean_input("AKIA" + "A" * 10)[0]
 
