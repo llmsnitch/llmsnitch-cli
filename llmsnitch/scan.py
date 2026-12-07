@@ -961,8 +961,10 @@ def to_text(meta, findings):
             g = (_drift_group(f["artifact"])
                  if f["rule_id"].startswith("drift_") else None)
             if g:
-                d = groups.setdefault(g, {"rank": rank, "n": {}})
+                d = groups.setdefault(g, {"rank": rank, "n": {},
+                                          "new": False})
                 d["rank"] = max(d["rank"], rank)
+                d["new"] = d["new"] or bool(f.get("new"))
                 k = (f["artifact_class"], f["rule_id"][6:])
                 d["n"][k] = d["n"].get(k, 0) + 1
                 continue
@@ -979,8 +981,9 @@ def to_text(meta, findings):
                             if r == d["rank"])
             what = ", ".join("%d %s %s" % (n, cls, chg)
                              for (cls, chg), n in sorted(d["n"].items()))
+            mark = "NEW" if d["new"] else "known"   # rollback re-adds: known
             rows.append((d["rank"],
-                         f"[{sev_name.upper()}] NEW drift: {g} — {what}"))
+                         f"[{sev_name.upper()}] {mark} drift: {g} — {what}"))
         rows.sort(key=lambda r: -r[0])
         lines += [line for _, line in rows]
         counts = [f"{k}={sev[k]}" for k in

@@ -141,7 +141,23 @@ def test_drift_rollup_one_text_line_per_plugin_root():
             "2 hook_script changed, 1 mcp_config added") in txt, txt
     assert "drift_changed ~/.claude/settings.json:0" in txt, txt
     assert "a.sh" not in txt and "b.sh" not in txt, txt
+    assert sum(1 for ln in txt.splitlines()
+               if ln.startswith("[HIGH]")) == 2, txt
     assert len(json.loads(scan.to_json(meta, f))["findings"]) == 4
+
+
+def test_rollup_known_when_no_row_is_new():
+    """gate-1103 MAJOR: a rollback can re-add a known fingerprint (D11);
+    the rollup mark must follow the rows, not hardcode NEW."""
+    meta = {"scan_id": "s", "files_scanned": 1, "files_skipped": 0,
+            "findings_by_severity": {"high": 1}}
+    f = [{"severity": "high", "rule_id": "drift_added", "line": 0,
+          "artifact": "~/.claude/plugins/cache/m/p/1.0.0/hooks/g.sh",
+          "artifact_class": "hook_script", "evidence": "added",
+          "new": False}]
+    txt = scan.to_text(meta, f)
+    assert ("[HIGH] known drift: plugin m/p 1.0.0 — "
+            "1 hook_script added") in txt, txt
 
 
 def test_marketplace_drift_groups_per_clone():
