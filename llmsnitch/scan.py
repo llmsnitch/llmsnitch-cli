@@ -481,24 +481,91 @@ def _save_baseline(baseline):
     store._chmod_private(p)
 
 
+def _cj_subset(doc):
+    """~/.claude.json's semantic surface (quiet-patrol D09): mcpServers +
+    projects[*].mcpServers; the rest is per-session churn."""
+    return {"mcpServers": doc.get("mcpServers"),
+            "projects": {k: v["mcpServers"]
+                         for k, v in doc.get("projects", {}).items()
+                         if isinstance(v, dict) and "mcpServers" in v}}
+
+
+def _canon_sha(obj):
+    return hashlib.sha256(json.dumps(
+        obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _drift_salt(art, sha):
     """What the baseline tracks for an artifact: its content sha, except
     ~/.claude.json — Claude Code rewrites it every session (numStartups,
     tips, project history), so drift there is semantic: the sha of the
-    canonical JSON of mcpServers + projects[*].mcpServers (quiet-patrol
-    D09). Unparseable JSON falls back to the whole-file sha."""
+    canonical JSON of its _cj_subset. Unparseable JSON falls back to the
+    whole-file sha."""
     if Path(art).name != ".claude.json":
         return sha
     try:
-        doc = json.loads(Path(os.path.expanduser(art)).read_text())
-        subset = {"mcpServers": doc.get("mcpServers"),
-                  "projects": {k: v["mcpServers"]
-                               for k, v in doc.get("projects", {}).items()
-                               if isinstance(v, dict) and "mcpServers" in v}}
+        subset = _cj_subset(json.loads(
+            Path(os.path.expanduser(art)).read_text()))
     except Exception:   # noqa: BLE001 — malformed file: fall back, never raise
         return sha
-    return hashlib.sha256(json.dumps(
-        subset, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return _canon_sha(subset)
+
+
+def _key_salts(art, cls):
+    """{top-level key: sha of canonical value} for JSON control files —
+    EVIDENCE only, never detection (T1104). ~/.claude.json salts its D09
+    subset so its evidence keeps reading "mcpServers changed". None for
+    other classes, non-dict docs, or any read/parse failure."""
+    if cls not in ("claude_settings", "mcp_config"):
+        return None
+    try:
+        doc = json.loads(Path(os.path.expanduser(art)).read_text())
+        if Path(art).name == ".claude.json":
+            doc = _cj_subset(doc)
+        if not isinstance(doc, dict):
+            return None
+        return {k: _canon_sha(v) for k, v in doc.items()}
+    except Exception:   # noqa: BLE001 — hostile file: evidence degrades
+        return None
+
+
+def _entry(art, cls, salt, first_seen):
+    """A baseline entry: salt + first_seen, plus size and per-key salts
+    recorded going forward (T1104; pre-upgrade entries lack them and the
+    evidence just degrades — never crashes)."""
+    e = {"sha256": salt, "first_seen_ts": first_seen}
+    try:
+        e["size"] = os.stat(os.path.expanduser(art)).st_size
+    except OSError:
+        pass
+    keys = _key_salts(art, cls)
+    if keys is not None:
+        e["keys"] = keys
+    return e
+
+
+def _changed_evidence(prev, entry):
+    """drift_changed evidence that names a decision (T1104): the changed
+    top-level keys when both entries carry key salts, plus size delta and
+    previous-sha prefix (the semantic salt for ~/.claude.json). Falls back
+    to plain "changed"; capped like rule evidence."""
+    head = "changed"
+    old_k, new_k = prev.get("keys"), entry.get("keys")
+    if isinstance(old_k, dict) and isinstance(new_k, dict):
+        diff = sorted(k for k in set(old_k) | set(new_k)
+                      if old_k.get(k) != new_k.get(k))
+        if diff:
+            head = ", ".join(diff) + " changed"
+    mech = []
+    if isinstance(prev.get("size"), int) and isinstance(entry.get("size"),
+                                                        int):
+        mech.append("%+dB" % (entry["size"] - prev["size"]))
+    prev_sha = str(prev.get("sha256", ""))[:8]
+    if prev_sha:
+        mech.append("was " + prev_sha)
+    if mech:
+        head += " (" + ", ".join(mech) + ")"
+    return head[:_EVIDENCE_CAP]
 
 
 def _cache_slot(art):
@@ -566,17 +633,17 @@ def _drift(scan_id, baseline, current, rebaseline):
         art = key.split("\x1f", 1)[1]
         salt = _drift_salt(art, sha)
         if prev is None:
-            baseline[key] = {"sha256": salt, "first_seen_ts": now}
+            baseline[key] = _entry(art, cls, salt, now)
             if not seeded and not rebaseline:
                 findings.append(_drift_finding(scan_id, art, cls, agent,
                                                "added", salt))
         elif prev.get("sha256") != salt:
-            baseline[key] = {"sha256": salt,
-                             "first_seen_ts": prev.get("first_seen_ts", now)}
+            entry = _entry(art, cls, salt, prev.get("first_seen_ts", now))
+            baseline[key] = entry
             if not rebaseline:
                 findings.append(_drift_finding(
                     scan_id, art, cls, agent, "changed", salt,
-                    "mcpServers changed" if salt != sha else None))
+                    _changed_evidence(prev, entry)))
     for key in list(baseline):
         if key in current:
             continue

@@ -152,13 +152,14 @@ def test_claude_json_mcp_add_is_drift():
         assert scan.cmd_scan([str(root)], io.StringIO()) == 1
         d = _drift_rows(t)
         assert len(d) == 1 and d[0]["rule_id"] == "drift_changed", d
-        assert d[0]["evidence"] == "mcpServers changed", d
+        assert d[0]["evidence"].startswith("mcpServers changed ("), d
         assert d[0]["category"] == "config_drift", d
-        # a project-level MCP change drifts too
+        # a project-level MCP change drifts too; T1104 names the subset key
         doc["projects"]["/p/two"]["mcpServers"] = {"y": {}}
         cj.write_text(json.dumps(doc))
         assert scan.cmd_scan([str(root)], io.StringIO()) == 1
-        assert [r["evidence"] for r in _drift_rows(t)] == ["mcpServers changed"]
+        evs = [r["evidence"] for r in _drift_rows(t)]
+        assert len(evs) == 1 and evs[0].startswith("projects changed ("), evs
     _with_tmp_store(body)
 
 
@@ -173,7 +174,53 @@ def test_claude_json_malformed_falls_back_to_file_sha():
         cj.write_text('{"mcpServers": {{')
         assert scan.cmd_scan([str(root)], io.StringIO()) == 1
         d = _drift_rows(t)
-        assert len(d) == 1 and d[0]["evidence"] == "changed", d
+        # unparseable both sides: mechanical evidence only (T1104)
+        assert len(d) == 1 and d[0]["evidence"].startswith("changed ("), d
+        assert "was " in d[0]["evidence"], d
+    _with_tmp_store(body)
+
+
+def test_settings_drift_names_changed_keys():
+    """T1104: claude_settings drift evidence names the changed top-level
+    keys plus size delta and previous sha."""
+    def body(t):
+        root = t / "root"
+        c = root / ".claude"
+        c.mkdir(parents=True)
+        s = c / "settings.json"
+        s.write_text(json.dumps({"hooks": {"a": 1}, "env": {"X": "1"},
+                                 "model": "m"}))
+        assert scan.cmd_scan([str(root)], io.StringIO()) == 0
+        prev_sha = next(iter(_baseline(t).values()))["sha256"][:8]
+        s.write_text(json.dumps({"hooks": {"a": 2}, "env": {"X": "2"},
+                                 "model": "m"}))
+        assert scan.cmd_scan([str(root)], io.StringIO()) == 1
+        d = _drift_rows(t)
+        assert len(d) == 1, d
+        assert d[0]["evidence"].startswith("env, hooks changed ("), d
+        assert "was " + prev_sha in d[0]["evidence"], d
+    _with_tmp_store(body)
+
+
+def test_drift_evidence_tolerates_pre_upgrade_baseline():
+    """T1104: a baseline entry without size/keys (pre-upgrade format)
+    degrades to plain mechanical evidence, never crashes."""
+    def body(t):
+        root = t / "root"
+        c = root / ".claude"
+        c.mkdir(parents=True)
+        s = c / "settings.json"
+        s.write_text(json.dumps({"hooks": {"a": 1}}))
+        assert scan.cmd_scan([str(root)], io.StringIO()) == 0
+        b = _baseline(t)
+        for entry in b.values():
+            entry.pop("size", None)
+            entry.pop("keys", None)
+        (t / "baseline.json").write_text(json.dumps(b))
+        s.write_text(json.dumps({"hooks": {"a": 2}}))
+        assert scan.cmd_scan([str(root)], io.StringIO()) == 1
+        d = _drift_rows(t)
+        assert len(d) == 1 and d[0]["evidence"].startswith("changed (was "), d
     _with_tmp_store(body)
 
 
