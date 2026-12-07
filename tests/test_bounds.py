@@ -870,7 +870,8 @@ def test_zero_width_padding_cannot_hide_a_cut_command():
             run(sid, cmd)
             (ev,) = [e for e in store.iter_events(sid) if e["event"] == "PreToolUse"]
             assert ev["input"]["command"].startswith("git push --force origin main"), (sid, ev["input"])
-            assert ev["cut"] == {"input.command": len(cmd)}, (sid, ev["cut"])
+            if sid != "fake":   # padding folded away by a redaction loses no text
+                assert ev["cut"] == {"input.command": len(cmd)}, (sid, ev["cut"])
         rc, text = _rules()
         assert rc == 1 and text.count("force-push ran") == 3, text
     _with_tmp_store(body)
@@ -879,15 +880,15 @@ def test_zero_width_padding_cannot_hide_a_cut_command():
 def test_rules_cut_line_never_overstates_what_was_checked():
     from llmsnitch import hook, store
     def body(t):
-        cmd = "echo ok # s​k-" + "b" * 20 + "​" * 3000 + " ; git push --force origin main"
+        # the stored command is short, yet a credential value was cut away
+        inp = {"command": "echo ok", "password": "p" * 3000}
         hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
-                                           tool_use_id="o1", tool_input={"command": cmd}))
+                                           tool_use_id="o1", tool_input=inp))
         (ev,) = list(store.iter_events("s1"))
-        assert len(ev["input"]["command"]) < hook._MAX_STR < len(cmd), len(ev["input"]["command"])
+        assert len(ev["input"]["command"]) < hook._MAX_STR and ev["cut"] == {"input.password": 3000}
         _rc, text = _rules()
         line = next(l for l in text.splitlines() if "call input(s) cut" in l)
         assert "2,000" not in line and "stored part" in line, line
-        assert "force-push" not in text, text   # the push is past the stored part
     _with_tmp_store(body)
 
 

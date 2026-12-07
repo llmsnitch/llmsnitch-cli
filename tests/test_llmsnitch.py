@@ -791,19 +791,20 @@ def test_clean_keeps_2000_cap_for_other_callers():
 
 
 def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
-    """Invisibles shrink the folded view below the cap, so the end of the
-    window lands inside the kept text. A token cut by that end must not be
-    stored as a fragment."""
-    from llmsnitch.hook import _MARGIN, _MAX_STR as B, clean_input
-    edge = B + _MARGIN
+    """Only a string longer than the redaction window (_WHOLE) is truncated
+    before redaction. Invisibles shrink the folded view below the cap, so the
+    window's end lands inside the kept text; a token cut by that end must not
+    be stored as a fragment."""
+    from llmsnitch.hook import _WHOLE, clean_input
     head = "s\u200bk-" + "b" * 20 + " " + "x" * 600    # secret visible only folded
-    mid = "\u200b" * (edge - 19 - len(head))
+    mid = "\u200b" * (_WHOLE - 19 - len(head))
     s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
-    assert s.find("AKIA") == edge - 19, "fixture drifted"
-    out = clean_input(s)[0]
+    assert s.find("AKIA") == _WHOLE - 19, "fixture drifted"
+    out, cuts = clean_input(s)
     assert "<redacted>" in out and "sk-" not in out
     assert "AKIAAAAA" not in out, out[-40:]
-    # the same fragment well inside the window is untouched (nothing matched)
+    assert cuts == {"": len(s)}
+    # the same fragment in a string held whole is untouched (nothing matched)
     assert "AKIA" in clean_input("AKIA" + "A" * 10)[0]
 
 

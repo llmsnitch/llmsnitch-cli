@@ -750,6 +750,62 @@ def test_many_string_payload_stays_under_a_second():
     _with_tmp_store(body)
 
 
+def test_window_end_cannot_leak_a_partial_credential():
+    def body(t):
+        # redaction shortens the text, so the old 2,512-character window ended
+        # inside the kept 2,000: a password cut there was stored in part
+        lines = "".join(f"K{i}=ghp_{'a1B2c3D4e5' * 4}\n" for i in range(25))
+        pad = "#" * (2480 - len(lines)) + "\n"
+        content = (lines + pad + 'DB_PASSWORD="hunter two words here and more"\n'
+                   + "x" * 3000)
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Write", tool_input={
+            "file_path": "/p/.env", "content": content}))
+        # a token that starts right at the edge of the old window, no space before
+        edge = "A" * 2490 + "ghp_" + "a1B2c3D4e5" * 4 + "x" * 3000
+        hook.handle("PreToolUse", _payload("PreToolUse", sid="edge", tool_name="Write",
+                                           tool_input={"file_path": "/p/e", "content": edge}))
+        # a string longer than the whole-string window, where the window's end
+        # does fall inside the kept text: an unclosed quote is dropped
+        head = "s​k-" + "b" * 20 + " " + "x" * 100 + "\n"
+        start = 'DB_PASSWORD="hunter two'
+        big = (head + "​" * (hook._WHOLE - len(head) - len(start)) + start
+               + ' words here and more"' + "z" * 100)
+        hook.handle("PreToolUse", _payload("PreToolUse", sid="big", tool_name="Write",
+                                           tool_input={"file_path": "/p/b", "content": big}))
+        for sid, n in (("s1", len(content)), ("edge", len(edge)), ("big", len(big))):
+            raw = (t / "sessions" / sid / "events.ndjson").read_text()
+            ev = json.loads(raw.splitlines()[0])
+            assert "hunter" not in raw and "ghp_a1B2" not in raw, sid
+            assert ev["cut"] == {"input.content": n}, (sid, ev["cut"])
+        stored = json.loads((t / "sessions" / "s1" / "events.ndjson").read_text()
+                            .splitlines()[0])["input"]["content"]
+        assert 'DB_PASSWORD=<redacted>' in stored and len(stored) <= 2000
+    _with_tmp_store(body)
+
+
+def test_long_credential_value_redacted_whole_is_still_marked_cut():
+    cleaned, cuts = hook.clean_input({"password": "p" * 3000,
+                                      "api_key": ["k" * 3000, "abcd"],
+                                      "note": "short"})
+    assert cleaned == {"password": "<redacted>", "api_key": ["<redacted>", "<redacted>"],
+                       "note": "short"}
+    assert cuts == {"password": 3000, "api_key.0": 3000}, cuts
+
+
+def test_redacts_secret_key_private_key_and_listed_credentials():
+    for text, want in (("SECRET_KEY=abc12345", "SECRET_KEY=<redacted>"),
+                       ("secret-key: 'abcd1234'", "secret-key: <redacted>"),
+                       ('private_key = "abcd1234"', 'private_key = <redacted>'),
+                       ("export PRIVATE_KEY=abcd1234", "export PRIVATE_KEY=<redacted>")):
+        assert hook._clean(text) == want, (text, hook._clean(text))
+    got = hook._clean({"SECRET_KEY": "abcd1234", "private_key": "xxxxyyyy",
+                       "api_key": ["a1b2c3d4", "e5f6g7h8"], "secret": ["ab", 5, "abcdef"],
+                       "secret_keys_count": "abcdefgh"})
+    assert got == {"SECRET_KEY": "<redacted>", "private_key": "<redacted>",
+                   "api_key": ["<redacted>", "<redacted>"],
+                   "secret": ["ab", 5, "<redacted>"], "secret_keys_count": "abcdefgh"}, got
+
+
 def test_credentials_reach_neither_the_row_nor_the_excerpt():
     def body(t):
         pw = "postgres://app:hunter2pw@db:5432/x password=Zq9wXk2m 123-45-6789"

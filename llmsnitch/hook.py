@@ -37,13 +37,10 @@ _SECRET = re.compile(
 # string, never a whole file. PreToolUse rows carry it as "bound"; a row
 # without one predates cut marks.
 _MAX_STR = 2000
-# Redaction window past a cap: wide enough for every pattern's match.
-_MARGIN = 512
-# A window that ends mid-text can split a credential so no pattern matches the
-# part inside it (a token's minimum length, a URL's closing "@"). The window
-# is cut back to its last whitespace, but never by more than this many raw
-# characters; it must stay under _MARGIN or the kept text would shrink.
-_TAIL = 448
+# A string is redacted whole, then cut to its cap, so no credential is split
+# by the cut. Only past this many characters is the redaction window itself
+# truncated (the hook must stay cheap on absurd input).
+_WHOLE = 1 << 20
 
 # Credential shapes beyond _SECRET, redacted in the same places. Kept apart
 # from _SECRET because scan.py embeds _SECRET to judge config files at rest,
@@ -52,7 +49,8 @@ _TAIL = 448
 # userinfo of a URL, up to the LAST "@" of the authority (a password may hold
 # "@"); the user may be empty (redis://:pw@host).
 _URL_CRED = re.compile(r"(?<=://)[^\s/:@]*:[^\s/]+(?=@)")
-_CRED_NAMES = r"password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token"
+_CRED_NAMES = (r"password|passwd|pwd|secret[_-]?key|private[_-]?key|secret|"
+               r"api[_-]?key|access[_-]?key|auth[_-]?token|token")
 # Quotes may be backslash-escaped: a JSON body inside a JSON string.
 _ASSIGN = re.compile(
     r"((?:" + _CRED_NAMES + r")"
@@ -126,17 +124,10 @@ def _canonical(s):
 
 def _redact(obj, cap):
     """(kept text, text was lost) for one string."""
-    # Margin past the cap: redact first, cut second, so a secret straddling
-    # the cut is matched before the truncation strands an unmatchable
-    # fragment.
-    s = obj[:cap + _MARGIN]
+    # Redact the whole string first, cut second: a secret straddling the cut
+    # is matched in full before the truncation, so it leaves no fragment.
+    s = obj[:_WHOLE]
     truncated = len(obj) > len(s)
-    if truncated:
-        # Cut the window back to a token boundary, in raw positions: a
-        # credential split by the window's end is a fragment no pattern
-        # matches. Measured on the raw text, so invisible padding cannot make
-        # this eat the start of the string.
-        s = s[:max(max(s.rfind(c) for c in " \t\n\r\f\v"), len(s) - _TAIL)]
     red = None
     canon = _canonical(s)
     if canon != s:
@@ -149,7 +140,37 @@ def _redact(obj, cap):
             red = red_c
     if red is None:
         red = _scrub(s)
+    if truncated and len(red) <= cap:
+        # Only here does the window's end fall inside the kept text, where it
+        # can split a credential no pattern then matches: drop the last piece
+        # and anything after an unclosed quote.
+        red = red[:max(max(red.rfind(c) for c in " \t\n\r\f\v"), 0)]
+        for q in "\"'":
+            if red.count(q) % 2:
+                red = red[:red.rfind(q)]
     return red[:cap], truncated or len(red) > cap
+
+
+def _is_credential(v):
+    """A value stored under a credential-named key: a string of 4+ characters,
+    or a list holding one."""
+    if isinstance(v, str):
+        return len(v) >= 4
+    return isinstance(v, list) and any(isinstance(x, str) and len(x) >= 4 for x in v)
+
+
+def _redact_whole(v, path, cap, cuts, depth):
+    """A credential value stored as <redacted>. One that is longer than the cap
+    is still marked cut with its original length: what it was is not kept."""
+    if depth > 6:
+        return "<deep>"
+    if isinstance(v, list):
+        return [_redact_whole(x, path + (str(i),), cap, cuts, depth + 1) if _is_credential(x)
+                else _walk(x, cap, path + (str(i),), cuts, depth + 1)
+                for i, x in enumerate(v[:50])]
+    if cuts is not None and len(v) > cap:
+        cuts[".".join(path)] = len(v)
+    return "<redacted>"
 
 
 def _walk(obj, cap, path, cuts, depth=0):
@@ -166,8 +187,8 @@ def _walk(obj, cap, path, cuts, depth=0):
         out = {}
         for k, v in list(obj.items())[:50]:
             key = _walk(str(k), 100, path, None, depth + 1)
-            if isinstance(v, str) and len(v) >= 4 and _CRED_KEY.search(key):
-                out[key] = "<redacted>"   # the key names a credential
+            if _CRED_KEY.search(key) and _is_credential(v):
+                out[key] = _redact_whole(v, path + (key,), cap, cuts, depth + 1)
             else:
                 out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
         return out
