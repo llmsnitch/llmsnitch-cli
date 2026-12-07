@@ -25,7 +25,7 @@ from . import gate, store
 # input string all evade it, so a miss proves nothing.
 _SPAN = r"(?:[^\n;&|]|\\\n){0,400}?"  # inside one command; `\`-newline continues it
 _TOK = r"[^\s'\";&|]"                   # one char of an unquoted word
-_HOME = r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s'\";&|]+)/"
+_HOME = r"(?:~|\$HOME\"?|\$\{HOME\}\"?|/Users/[^/\s'\";&|]+)/"
 _PROTECTED = (  # everything under ~/.ssh except a word ending .pub (public key)
     r"(?:" + _HOME + r"\.ssh(?![\w.-])" + _TOK + r"*(?<!\.pub)(?!" + _TOK + r")"
     r"|" + _HOME + r"(?:\.aws|\.gnupg|\.config/gh)(?![\w.-])" + _TOK + r"*"
@@ -34,10 +34,13 @@ _PROTECTED = (  # everything under ~/.ssh except a word ending .pub (public key)
     r"|" + _TOK + r"*\.pem(?![\w.-])"
     r"|(?:" + _TOK + r"*/)?id_(?:rsa|dsa|ecdsa|ed25519)[\w-]*(?![\w.-]))"
 )
+_PRE = (  # up to four wrappers before the tool: sudo, env VAR=1, VAR=1, command, ...
+    r"(?:(?:sudo|env|command|time|nohup|[A-Za-z_]\w*=[^\s;&|()]*)\s+){0,4}"
+)
 _ANY_FILE = r"(?!/dev/)[\w.~/$]"                       # not stdin (-), not /dev/*
 _ANY_SOURCE = r"[\w.~/$][^\s:'\";&|]*(?=\s)"           # a local word, no host: part
 _SENDS = (  # ends where the sent file's operand begins
-    r"(?:^|[;&|()\n])\s*(?:"
+    r"(?:^|[;&|()\n])\s*" + _PRE + r"(?:"
     r"curl\b" + _SPAN + r"\s(?:-[a-zA-Z]*T\s*|--upload-file\s+"
     r"|(?:-[a-zA-Z]*F\s*|--form\s+)['\"]?[\w.\[\]-]*=[@<]"
     r"|(?:-[a-zA-Z]*d\s*|--data(?:-binary|-ascii|-urlencode)?\s+)['\"]?@)"
@@ -48,8 +51,12 @@ _SENDS = (  # ends where the sent file's operand begins
 # scp/rsync: the source word, not the argument of -i/-F/-o/-e/... (an identity
 # file or ssh config is used, not sent), followed later by a host: target.
 _TO_HOST = _SPAN + r"\s['\"]?(?:[\w.-]+@)?[\w.-]+:"
-_COPIES = (r"(?:^|[;&|()\n])\s*(?:scp|rsync)\b(?=" + _TO_HOST + r")"  # host: first, cheaply
-           + _SPAN + r"\s(?<!-[cDFiJloPSe]\s)['\"]?")
+_OPT_ARGS = (  # words that follow an option and are read, not sent
+    r"(?<!-[cDFfiJloPSe]\s)(?<!--exclude\s)(?<!--include\s)(?<!--exclude-from\s)"
+    r"(?<!--include-from\s)(?<!--files-from\s)(?<!--filter\s)(?<!IdentityFile\s)"
+)
+_COPIES = (r"(?:^|[;&|()\n])\s*" + _PRE + r"(?:scp|rsync)\b(?=" + _TO_HOST + r")"  # host: first, cheaply
+           + _SPAN + r"\s" + _OPT_ARGS + r"['\"]?(?!-|\w+File=)")
 
 DEFAULT_RULES = [
     {
