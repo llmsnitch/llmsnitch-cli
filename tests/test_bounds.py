@@ -463,5 +463,89 @@ def test_json_meta_carries_partial_list():
     _with_depaudit_store(dep_body)
 
 
+# --- slice C: patrol self-report ---------------------------------------------
+
+@contextlib.contextmanager
+def _passes(dep=0, witness=0, rules=0):
+    """Pin the three non-scan passes so the Patrol's exit code is chosen."""
+    from llmsnitch import bulletin, depaudit, rules as rules_mod, witness as wit
+    saved = (bulletin.needs_refresh, depaudit.cmd_depaudit, wit.patrol,
+             rules_mod.patrol)
+    bulletin.needs_refresh = lambda: False
+    depaudit.cmd_depaudit = lambda argv, out: dep
+    wit.patrol = lambda out: witness
+    rules_mod.patrol = lambda out: rules
+    try:
+        yield
+    finally:
+        (bulletin.needs_refresh, depaudit.cmd_depaudit, wit.patrol,
+         rules_mod.patrol) = saved
+
+
+def _breaching_proj(t):
+    cdir = t / "proj" / ".claude"
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "settings.json").write_text(json.dumps({
+        "permissions": {"allow": ["Bash(*)"],
+                        "defaultMode": "bypassPermissions"}}))
+
+
+def _last_scan_meta(t):
+    mp = sorted((t / "scans").glob("*/meta.json"))[-1]
+    return mp, json.loads(mp.read_text())
+
+
+def test_patrol_closing_line_and_stored_patrol_object():
+    def body(t):
+        with _running("aaaaaaaaaaaa"), _passes():
+            rc, text = _scan(t, "--patrol")
+        assert rc == 0
+        assert text.splitlines()[-1] == (
+            "patrol: build aaaaaaaaaaaa, scan=0 depaudit=0 witness=0 "
+            "rules=0, exit 0"), text
+        mp, meta = _last_scan_meta(t)
+        assert meta["patrol"] == {
+            "passes": {"scan": 0, "depaudit": 0, "witness": 0, "rules": 0},
+            "exit": 0}, meta
+        assert meta["build"] == "aaaaaaaaaaaa"
+        assert (mp.stat().st_mode & 0o777) == 0o600
+    _with_tmp_store(body)
+
+
+def test_patrol_line_exit_equals_return_value_in_a_breaching_run():
+    def body(t):
+        _breaching_proj(t)
+        with _running("aaaaaaaaaaaa"), _passes(dep=2, witness=0, rules=0):
+            rc, text = _scan(t, "--patrol")
+        assert rc == 1, text
+        assert text.splitlines()[-1] == (
+            "patrol: build aaaaaaaaaaaa, scan=1 depaudit=2 witness=0 "
+            "rules=0, exit 1"), text
+        mp, meta = _last_scan_meta(t)
+        assert meta["patrol"] == {
+            "passes": {"scan": 1, "depaudit": 2, "witness": 0, "rules": 0},
+            "exit": 1}, meta
+        assert (mp.stat().st_mode & 0o777) == 0o600
+    _with_tmp_store(body)
+
+
+def test_non_patrol_scan_has_no_closing_line_or_patrol_object():
+    def body(t):
+        with _running("aaaaaaaaaaaa"):
+            rc, text = _scan(t)
+        assert "patrol:" not in text, text
+        assert "patrol" not in _last_scan_meta(t)[1]
+    _with_tmp_store(body)
+
+
+def test_patrol_json_mode_prints_no_closing_line_but_stores_the_object():
+    def body(t):
+        with _running("aaaaaaaaaaaa"), _passes():
+            rc, text = _scan(t, "--patrol", "--format", "json")
+        assert "patrol:" not in text, text
+        assert _last_scan_meta(t)[1]["patrol"]["exit"] == rc == 0
+    _with_tmp_store(body)
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

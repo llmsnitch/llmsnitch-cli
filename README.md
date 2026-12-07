@@ -98,6 +98,27 @@ disable = sudo
 `severity` is low, medium, or high; a medium or high breach that ran makes
 `llmsnitch rules` exit 1.
 
+## What a verdict says about itself
+
+`llmsnitch --version` prints the version and a build identifier: a hash of
+the installed source, so two installs with the same version number but
+different code read differently. The same build appears on the `check`,
+`rules`, `witness`, `scan` and `depaudit` summaries and in a session's
+`show`. Anything recorded before builds were stamped reads "build not
+recorded".
+
+A verdict that could not see everything says so on a `partial — ...` line:
+which kind of capture (failures, permission denials, call ids) only starts on
+a given date, or was never captured, and a counter that is zero in every
+session of a harness prints "not observed" instead of 0. A partial verdict
+keeps its exit code; the line is there so you do not read a pass as more than
+it was.
+
+The daily Patrol (`scan --patrol`) ends its log with one line, for example
+`patrol: build 3f9a1c07d2be, scan=0 depaudit=0 witness=0 rules=0, exit 0`.
+A pass that did not run is absent from the line. The same fields are stored
+as `patrol` in that scan's `meta.json`.
+
 ## Development
 
 ```bash

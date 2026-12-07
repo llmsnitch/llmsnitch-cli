@@ -889,11 +889,14 @@ def run_scan(roots=None, rebaseline=False, trigger="manual"):
             fh.write(json.dumps(f, separators=(",", ":")) + "\n")
     store._chmod_private(nd)
     meta["notify_routed"] = _route_to_notifier(findings)
-    mp = d / "meta.json"
+    _write_meta(d / "meta.json", meta)
+    return meta, findings
+
+
+def _write_meta(mp, meta):
     with os.fdopen(store._open_private(mp, os.O_WRONLY | os.O_TRUNC), "w") as fh:
         fh.write(json.dumps(meta, indent=2))
     store._chmod_private(mp)
-    return meta, findings
 
 
 def _route_to_notifier(findings):
@@ -1111,6 +1114,7 @@ def cmd_scan(argv, out):
                  and _SEVERITY_RANK.get(f["severity"], 0) >= threshold
                  for f in findings)
     rc = 1 if breach else 0
+    passes = {"scan": rc}
     if a.patrol_run:
         # The daily patrol carries scan, dep-audit and the hook witness in one
         # process (T508). Worst verdict wins; a breach (1) in any surface is
@@ -1121,5 +1125,14 @@ def cmd_scan(argv, out):
         dep_rc = depaudit.cmd_depaudit(["--format", a.fmt], out)
         w_rc = witness.patrol(out)
         r_rc = rules.patrol(out)
+        passes.update(depaudit=dep_rc, witness=w_rc, rules=r_rc)
         rc = 1 if 1 in (rc, dep_rc, w_rc, r_rc) else max(rc, dep_rc, w_rc, r_rc)
+        meta["patrol"] = {"passes": passes, "exit": rc}
+        if not a.report:   # a stored scan is read, never rewritten
+            _write_meta(store.base_dir() / "scans" / meta["scan_id"]
+                        / "meta.json", meta)
+        if a.fmt == "text":
+            out.write(f"patrol: build {llmsnitch.build_id()}, "
+                      + " ".join(f"{k}={v}" for k, v in passes.items())
+                      + f", exit {rc}\n")
     return rc
