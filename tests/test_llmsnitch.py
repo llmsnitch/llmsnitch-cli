@@ -1060,6 +1060,104 @@ def test_codex_recap_reads_codex_commands():
     _with_codex_calls(body)
 
 
+_PUSH_CMD = "git push -" + "-force origin main"
+
+
+def _mini_codex_rows(calls, sid="0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002"):
+    """session_meta plus the given (payload, with_ts) rows, one second apart."""
+    rows = [{"timestamp": "2026-11-10T10:00:00.000Z", "type": "session_meta",
+             "payload": {"id": sid, "cwd": "/tmp/proj"}}]
+    for i, (payload, with_ts) in enumerate(calls, 1):
+        r = {"type": "response_item", "payload": payload}
+        if with_ts:
+            r["timestamp"] = "2026-11-10T10:00:%02d.000Z" % i
+        rows.append(r)
+    return rows
+
+
+def _fc(cid, args, name="exec_command"):
+    return {"type": "function_call", "name": name, "call_id": cid,
+            "arguments": args if isinstance(args, str) else json.dumps(args)}
+
+
+def _fout(cid, output):
+    return {"type": "function_call_output", "call_id": cid, "output": output}
+
+
+def test_codex_hostile_calls_never_drop_the_session():
+    from llmsnitch import ingest, rules
+    nested = '{"cmd":' + "[" * 5000 + "]" * 5000 + "}"
+    done = "Process exited with code 0\nOutput:\n"
+    rows = _mini_codex_rows([
+        (_fc("c_ok", {"cmd": "git status"}), True),
+        (_fc("c_deep", nested), True),
+        (_fout("c_deep", done), True),
+        (_fout(["x"], done), True),
+        (_fout({"k": 1}, done), True),
+        (_fc("c_push", {"cmd": _PUSH_CMD}), True),
+    ])
+
+    def body(t, path):
+        ingest.sweep()
+        evs = _codex_events(t)
+        pre = _by_tuid(evs, "PreToolUse")
+        assert sorted(pre) == ["c_deep", "c_ok", "c_push"], sorted(pre)
+        assert pre["c_ok"]["input"] == {"command": "git status"}
+        assert "arguments" in pre["c_deep"]["input"], pre["c_deep"]
+        loaded = rules.load_rules("/nonexistent")
+        flagged = rules.check_events(loaded, list(store.iter_events(_CALLS_SID)))
+        assert [b["rule"] for b in flagged] == ["force-push"], flagged
+    _with_codex_calls(body, rows)
+
+
+def test_codex_cmd_key_wins_over_a_decoy_command_key():
+    from llmsnitch import ingest, rules
+    rows = _mini_codex_rows([
+        (_fc("c1", '{"cmd": "' + _PUSH_CMD + '", "command": "ls"}'), True),
+    ])
+
+    def body(t, path):
+        ingest.sweep()
+        pre = _by_tuid(_codex_events(t), "PreToolUse")
+        assert pre["c1"]["input"]["command"] == _PUSH_CMD, pre["c1"]
+        loaded = rules.load_rules("/nonexistent")
+        flagged = rules.check_events(loaded, list(store.iter_events(_CALLS_SID)))
+        assert [b["rule"] for b in flagged] == ["force-push"], flagged
+    _with_codex_calls(body, rows)
+
+
+def test_codex_outcome_ignores_markers_outside_the_header():
+    from llmsnitch import ingest
+    failed_body = ("Wall time: 0.1 seconds\nProcess exited with code 2\nOutput:\n"
+                   "noise\nProcess exited with code 0\nmore\n")
+    late = ("Wall time: 0.1 seconds\n" + "x" * 5000 +
+            "\nProcess exited with code 0\nOutput:\n")
+    rows = _mini_codex_rows([
+        (_fc("c_fail", {"cmd": "make"}), True),
+        (_fout("c_fail", failed_body), True),
+        (_fc("c_script", {"cmd": "make"}), True),
+        (_fout("c_script", "Script failed\nWall time 0.2 seconds\nOutput:\n"
+                           "noise\nProcess exited with code 0\nmore\n"), True),
+        (_fc("c_late", {"cmd": "ls"}), True),
+        (_fout("c_late", late), True),
+        (_fc("c_nots", {"cmd": "pwd"}), False),
+        (_fout("c_nots", "Process exited with code 0\nOutput:\n"), True),
+    ])
+
+    def body(t, path):
+        ingest.sweep()
+        evs = _codex_events(t)
+        post = {e["tool_use_id"]: e for e in evs
+                if e["event"] in ("PostToolUse", "PostToolUseFailure")}
+        assert sorted(post) == ["c_fail", "c_script"], sorted(post)
+        assert post["c_script"]["event"] == "PostToolUseFailure", post["c_script"]
+        assert post["c_script"]["error"] is True and "exit_code" not in post["c_script"]
+        assert post["c_fail"]["event"] == "PostToolUseFailure"
+        assert post["c_fail"]["exit_code"] == 2, post["c_fail"]
+        assert "c_nots" not in _by_tuid(evs, "PreToolUse")
+    _with_codex_calls(body, rows)
+
+
 def test_clean_redacts_dict_keys_and_boundary():
     from llmsnitch.hook import _clean
     assert _clean({"sk-aaaaaaaaaaaa": 1}) == {"<redacted>": 1}, \

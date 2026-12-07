@@ -90,13 +90,14 @@ def _codex_call(pt, p):
         if isinstance(raw, str):
             try:
                 args = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         if not isinstance(args, dict):
             return name, None, {"arguments": raw}
         if name == "exec_command" and isinstance(args.get("cmd"), str):
-            return "Bash", name, {("command" if k == "cmd" else k): v
-                                  for k, v in args.items()}
+            inp = {k: v for k, v in args.items() if k != "cmd"}
+            inp["command"] = args["cmd"]            # cmd wins over a decoy command
+            return "Bash", name, inp
         return name, None, args
     src = p.get("input")
     if name == "exec" and isinstance(src, str):
@@ -144,7 +145,7 @@ def parse_codex(path):
         for line in f:
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue                        # fail-soft: truncated tail etc.
             if not isinstance(row, dict):
                 continue
@@ -201,7 +202,8 @@ def parse_codex(path):
                 calls[cid] = (tool, tuid)
             elif t == "response_item" and pt in ("function_call_output",
                                                  "custom_tool_call_output"):
-                call = calls.get(p.get("call_id"))
+                ocid = p.get("call_id")
+                call = calls.get(ocid) if isinstance(ocid, str) else None
                 res = _outcome(p.get("output")) if call and ts is not None else None
                 if res:
                     failed, code = res
@@ -250,6 +252,6 @@ HARNESSES = {
         "parser": parse_codex,
         # Raise when parse_codex's output changes: the next sweep re-ingests
         # every file of this harness (contract C8).
-        "version": 2,
+        "version": 3,
     },
 }

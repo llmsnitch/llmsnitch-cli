@@ -119,6 +119,13 @@ honest-disablement precedent.
   `Script completed|failed`); no marker, no outcome row.
 - The error count then derives from failed outcome rows.
 - A session with no call rows keeps a partial note.
+- Known limits of the exec-cell extraction: only a `cmd` string literal in
+  the cell is read. Commands built at run time are not seen: string
+  concatenation, a template literal with substitutions, variables, `.join`,
+  encoded strings (`fromCharCode`, `atob`, `\x2d` escapes), and bracket or
+  computed keys. A decoy literal `cmd` stands in for the whole cell (the
+  command is stored, not the cell code), so it can hide what else the cell
+  runs. Commands sent through `write_stdin` are not read.
 
 ### C5 — Canonical event row and store shape
 
