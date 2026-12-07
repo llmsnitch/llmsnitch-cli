@@ -13,26 +13,25 @@ import json
 # prefix of the model id (case-insensitive), so claude-opus-4-8 beats
 # claude-opus-4. cache_write = input * 1.25 (5-min TTL) or * 2.0 (1-hour TTL).
 PRICING = [
-    # ---- generation 5 -------------------------------------------------------
-    ("claude-mythos-5-1",  10.0,  50.0, 0.025),  # 17 chars
-    ("claude-sonnet-5-5",   2.0,  10.0, 0.10),   # 17 chars
-    ("claude-sonnet-4-6",   3.0,  15.0, 0.10),   # 17 chars
-    ("claude-sonnet-4-5",   3.0,  15.0, 0.10),   # 17 chars
-    ("claude-fable-5-1",   10.0,  50.0, 0.025),  # 16 chars
-    ("claude-haiku-5-5",    0.10,  0.50, 0.10),  # 16 chars
-    ("claude-haiku-4-5",    1.0,   5.0, 0.10),   # 16 chars
-    ("claude-opus-5-5",     4.0,  20.0, 0.05),   # 15 chars
-    ("claude-opus-4-8",     5.0,  25.0, 0.10),   # 15 chars
-    ("claude-opus-4-7",     5.0,  25.0, 0.10),   # 15 chars
-    ("claude-opus-4-6",     5.0,  25.0, 0.10),   # 15 chars
-    ("claude-opus-4-5",     5.0,  25.0, 0.10),   # 15 chars
-    ("claude-opus-4-1",    15.0,  75.0, 0.10),   # 15 chars
-    ("claude-mythos-5",    10.0,  50.0, 0.10),   # 15 chars
-    ("claude-sonnet-5",     2.0,  10.0, 0.10),   # 15 chars
-    ("claude-sonnet-4",     3.0,  15.0, 0.10),   # 15 chars
-    ("claude-fable-5",     10.0,  50.0, 0.10),   # 14 chars
-    ("claude-opus-5",       5.0,  25.0, 0.10),   # 13 chars
-    ("claude-opus-4",      15.0,  75.0, 0.10),   # 13 chars
+    ("claude-mythos-5-1",  10.0,  50.0, 0.025),
+    ("claude-sonnet-5-5",   2.0,  10.0, 0.10),
+    ("claude-sonnet-4-6",   3.0,  15.0, 0.10),
+    ("claude-sonnet-4-5",   3.0,  15.0, 0.10),
+    ("claude-fable-5-1",   10.0,  50.0, 0.025),
+    ("claude-haiku-5-5",    0.10,  0.50, 0.10),
+    ("claude-haiku-4-5",    1.0,   5.0, 0.10),
+    ("claude-opus-5-5",     4.0,  20.0, 0.05),
+    ("claude-opus-4-8",     5.0,  25.0, 0.10),
+    ("claude-opus-4-7",     5.0,  25.0, 0.10),
+    ("claude-opus-4-6",     5.0,  25.0, 0.10),
+    ("claude-opus-4-5",     5.0,  25.0, 0.10),
+    ("claude-opus-4-1",    15.0,  75.0, 0.10),
+    ("claude-mythos-5",    10.0,  50.0, 0.10),
+    ("claude-sonnet-5",     2.0,  10.0, 0.10),
+    ("claude-sonnet-4",     3.0,  15.0, 0.10),
+    ("claude-fable-5",     10.0,  50.0, 0.10),
+    ("claude-opus-5",       5.0,  25.0, 0.10),
+    ("claude-opus-4",      15.0,  75.0, 0.10),
 ]
 # Sorted longest first so a specific model never falls through to a shorter prefix.
 _PRICING_SORTED = sorted(PRICING, key=lambda r: -len(r[0]))
