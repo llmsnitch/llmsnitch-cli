@@ -261,5 +261,12 @@ def test_icon_dir_created_0700():
             assert oct(p.stat().st_mode & 0o777) == "0o700", (str(p), oct(p.stat().st_mode))
 
 
+def test_rule_breach_category_and_surface_registered():
+    from fs_coil.notify import CATEGORIES, _SURFACE_SECTION
+    assert "rule_breach" in CATEGORIES, "rule_breach missing from CATEGORIES"
+    assert CATEGORIES["rule_breach"][1] == "high", f"expected high, got {CATEGORIES['rule_breach'][1]}"
+    assert "hook-rules" in _SURFACE_SECTION, "hook-rules missing from _SURFACE_SECTION"
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

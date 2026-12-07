@@ -47,6 +47,7 @@ CATEGORIES = {
     "depaudit_finding":       ("24h", "critical", "uninstall if unexpected; detail: llmsnitch depaudit"),
     "watcher_health":         ("24h", "high", "check the watchers: fs-coil digest --show"),
     "unwitnessed_work":       ("24h", "high", "investigate the session; detail: llmsnitch witness"),
+    "rule_breach":            ("24h", "high", "review the session; detail: llmsnitch rules"),
 }
 
 _SURFACE_SECTION = {          # fixed surface -> config-section map
@@ -55,6 +56,7 @@ _SURFACE_SECTION = {          # fixed surface -> config-section map
     "config-audit":  "notify.config-audit",
     "dep-audit":     "notify.dep-audit",
     "hook-witness":  "notify.hook-witness",
+    "hook-rules":    "notify.hook-rules",
 }
 _GLYPH = {"fs-coil-deep": "🦍"}   # default 🐍
 
