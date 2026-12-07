@@ -18,8 +18,9 @@ sys.path.insert(0, str(_ROOT))
 from tests._seams import run  # noqa: E402
 from tests.test_depaudit import _with_tmp as _with_depaudit_store  # noqa: E402
 from tests.test_depaudit import _write_bulletin  # noqa: E402
-from tests.test_llmsnitch import (_CODEX_SID, _payload,  # noqa: E402
-                                  _with_codex_fixture, _with_tmp_store)
+from tests.test_llmsnitch import (_CALLS_SID, _CODEX_SID, _payload,  # noqa: E402
+                                  _with_codex_calls, _with_codex_fixture,
+                                  _with_tmp_store)
 
 _BUILD = re.compile(r"build [0-9a-f]{12}\b")
 
@@ -424,9 +425,39 @@ def test_codex_partial_note_states_errors_not_derived_from_ledger():
     def body(t, fx):
         ingest.sweep()
         note = _meta(t, _CODEX_SID)["signals_partial"]
-        assert "tool errors are not derived from current Ledger files" in note, note
+        assert note == ("no tool calls found in this codex Ledger file; "
+                        "tool errors not derived"), note
         assert "health    partial — " + note in _show(_CODEX_SID)
     _with_codex_fixture(body)
+
+
+def test_codex_partial_note_dropped_when_calls_recorded():
+    from llmsnitch import ingest
+    def body(t, path):
+        ingest.sweep()
+        assert _meta(t, _CALLS_SID)["signals_partial"] is None
+        assert "health    partial" not in _show(_CALLS_SID), _show(_CALLS_SID)
+        assert "health: partial" not in _check({"range": "all"})[1]
+    _with_codex_calls(body)
+
+
+def test_codex_failed_outcome_lifts_errors_not_observed():
+    from llmsnitch import ingest
+    def body(t, path):
+        ingest.sweep()
+        show = _show(_CALLS_SID)
+        assert "2 errors" in show and "errors not observed" not in show, show
+        text = _check({"range": "all"})[1]
+        assert "partial — errors not observed for codex" not in text, text
+    _with_codex_calls(body)
+
+
+def test_codex_calls_do_not_move_capture_starts():
+    from llmsnitch import ingest, store
+    def body(t, path):
+        ingest.sweep()
+        assert store.capture_starts() == {}
+    _with_codex_calls(body)
 
 
 def test_json_meta_carries_partial_list():

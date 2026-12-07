@@ -651,6 +651,96 @@ def _with_codex_fixture(fn):
     _with_tmp_store(body)
 
 
+_CALLS_SID = "codex-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002"
+_SECRET_IN = "sk-live1234567890abcdef"
+_SECRET_OUT = "sk-outp1234567890abcdef"
+
+
+def _codex_call_rows(sid="0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002"):
+    """A codex Ledger with one call of every shape plan 022 maps. Output
+    bodies hold a decoy exit marker and a secret that must never be stored."""
+    n = [0]
+
+    def ts():
+        n[0] += 1
+        return "2026-11-10T10:%02d:%02d.000Z" % (n[0] // 60, n[0] % 60)
+
+    def row(typ, payload):
+        return {"timestamp": ts(), "type": typ, "payload": payload}
+
+    def fcall(cid, name, args):
+        return row("response_item", {"type": "function_call", "name": name,
+                                     "arguments": json.dumps(args), "call_id": cid})
+
+    def ccall(cid, name, src):
+        return row("response_item", {"type": "custom_tool_call", "name": name,
+                                     "input": src, "call_id": cid})
+
+    def out(kind, cid, output):
+        return row("response_item", {"type": kind, "call_id": cid, "output": output})
+
+    def shell_out(marker):
+        return ("Chunk ID: ab12\nWall time: 0.1 seconds\n" + marker +
+                "\nOriginal token count: 9\nOutput:\nBODY MUSTNOTCOPY " + _SECRET_OUT +
+                " Process exited with code 0\n")
+
+    fo = "function_call_output"
+    return [
+        row("session_meta", {"id": sid, "cwd": "/tmp/proj"}),
+        row("turn_context", {"model": "gpt-5.5"}),
+        fcall("call_ok", "exec_command", {"cmd": "git status", "workdir": "/tmp/proj"}),
+        out(fo, "call_ok", shell_out("Process exited with code 0")),
+        fcall("call_fail", "exec_command", {"cmd": "make test"}),
+        out(fo, "call_fail", shell_out("Process exited with code 2")),
+        fcall("call_push", "exec_command", {"cmd": "git push --force origin main"}),
+        out(fo, "call_push", shell_out("Process exited with code 0")),
+        fcall("call_secret", "exec_command", {"cmd": "echo " + _SECRET_IN}),
+        out(fo, "call_secret", shell_out("Process running with session ID 7")),
+        ccall("call_cell", "exec", 'const r = await tools.exec_command({cmd: '
+              '"git push -f origin dev"});\ntext(r.output);'),
+        out("custom_tool_call_output", "call_cell",
+            [{"type": "input_text",
+              "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"},
+             {"type": "input_text", "text": "MUSTNOTCOPY " + _SECRET_OUT}]),
+        ccall("call_plain", "exec", "text(await tools.view_image({path: 'a.png'}));"),
+        out("custom_tool_call_output", "call_plain",
+            [{"type": "input_text",
+              "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"}]),
+        ccall("call_patch", "apply_patch",
+              "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch\n"),
+        out("custom_tool_call_output", "call_patch",
+            "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the "
+            "following files:\nA a.txt\n"),
+        fcall("call_plan", "update_plan", {"plan": [{"step": "x", "status": "pending"}]}),
+        out(fo, "call_plan", "Plan updated"),
+        out(fo, "call_orphan", shell_out("Process exited with code 1")),
+    ]
+
+
+def _with_codex_calls(fn, rows=None):
+    """Temp store + codex entry pointed at a temp Ledger of _codex_call_rows."""
+    from llmsnitch import harness
+
+    def body(t):
+        led = Path(t) / "ledger"
+        led.mkdir()
+        path = led / "rollout-calls.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n"
+                                for r in (rows or _codex_call_rows())))
+        old = harness.HARNESSES["codex"]["session_paths"]
+        harness.HARNESSES["codex"]["session_paths"] = [str(led / "rollout-*.jsonl")]
+        try:
+            fn(Path(t), path)
+        finally:
+            harness.HARNESSES["codex"]["session_paths"] = old
+    _with_tmp_store(body)
+
+
+def _codex_events(t, sid=_CALLS_SID):
+    return [json.loads(l) for l in
+            (t / "sessions" / sid / "events.ndjson").read_text().splitlines()]
+
+
 def test_codex_ledger_signal_set():
     from llmsnitch import ingest
     def body(t, fx):
@@ -759,6 +849,215 @@ def test_codex_hostile_native_id_cannot_escape_store():
         assert (t / "sessions" / "codex-rollout-evil").is_dir(), \
             "hostile id must fall back to sanitized filename stem"
     _with_codex_fixture(body)
+
+
+_CALL_TYPES = ("function_call", "custom_tool_call")
+
+
+def _by_tuid(evs, event=None):
+    return {e["tool_use_id"]: e for e in evs
+            if e.get("tool_use_id") and (event is None or e["event"] == event)}
+
+
+def test_codex_calls_become_pretooluse_rows():
+    from datetime import datetime
+    from llmsnitch import ingest
+    def body(t, path):
+        calls = [r for r in _codex_call_rows()
+                 if r["payload"].get("type") in _CALL_TYPES]
+        assert ingest.sweep() == 1
+        pre = [e for e in _codex_events(t) if e["event"] == "PreToolUse"]
+        assert len(pre) == len(calls) and len(pre) > 0
+        assert [e["tool_use_id"] for e in pre] == [r["payload"]["call_id"] for r in calls]
+        for e, r in zip(pre, calls):
+            want = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
+            assert isinstance(e["ts"], float) and e["ts"] == want
+            assert e["tool"] and isinstance(e["input"], dict)
+            assert e["harness"] == "codex" and e["src_sha256"]
+    _with_codex_calls(body)
+
+
+def test_codex_shell_calls_stored_as_bash():
+    from llmsnitch import ingest
+    def body(t, path):
+        ingest.sweep()
+        pre = _by_tuid(_codex_events(t), "PreToolUse")
+        ok = pre["call_ok"]
+        assert ok["tool"] == "Bash" and ok["native_tool"] == "exec_command"
+        assert ok["input"] == {"command": "git status", "workdir": "/tmp/proj"}
+        cell = pre["call_cell"]
+        assert cell["tool"] == "Bash" and cell["native_tool"] == "exec"
+        assert cell["input"] == {"command": "git push -f origin dev"}, \
+            "an exec cell with a cmd literal stores the command only (no code key)"
+        plain = pre["call_plain"]
+        assert plain["tool"] == "exec" and "native_tool" not in plain
+        assert plain["input"] == {"code": "text(await tools.view_image({path: 'a.png'}));"}
+        patch = pre["call_patch"]
+        assert patch["tool"] == "apply_patch" and "native_tool" not in patch
+        assert list(patch["input"]) == ["input"] and "Add File: a.txt" in patch["input"]["input"]
+        plan = pre["call_plan"]
+        assert plan["tool"] == "update_plan" and "native_tool" not in plan
+        assert plan["input"] == {"plan": [{"step": "x", "status": "pending"}]}
+    _with_codex_calls(body)
+
+
+def test_codex_outcomes_from_exit_markers():
+    from llmsnitch import ingest
+    def body(t, path):
+        ingest.sweep()
+        evs = _codex_events(t)
+        pre = _by_tuid(evs, "PreToolUse")
+        post = {e["tool_use_id"]: e for e in evs
+                if e["event"] in ("PostToolUse", "PostToolUseFailure")}
+        want = {"call_ok": ("PostToolUse", False, 0),
+                "call_fail": ("PostToolUseFailure", True, 2),
+                "call_push": ("PostToolUse", False, 0),
+                "call_cell": ("PostToolUseFailure", True, None),
+                "call_plain": ("PostToolUse", False, None),
+                "call_patch": ("PostToolUse", False, 0)}
+        assert sorted(post) == sorted(want), sorted(post)
+        for tid, (event, err, code) in want.items():
+            e = post[tid]
+            assert e["event"] == event and e["error"] is err, (tid, e)
+            assert e.get("exit_code") == code and ("exit_code" in e) == (code is not None), (tid, e)
+            assert e["tool"] == pre[tid]["tool"], tid
+            assert not ({"error_excerpt", "output", "text"} & set(e)), e
+        for tid in ("call_secret", "call_plan", "call_orphan"):
+            assert tid not in post, tid
+        meta = json.loads((t / "sessions" / _CALLS_SID / "meta.json").read_text())
+        assert meta["error_count"] == 2
+    _with_codex_calls(body)
+
+
+def test_codex_call_inputs_cleaned_like_hook():
+    from llmsnitch import hook, ingest
+    def body(t, path):
+        long_sid = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0003"
+        big = "x" * (hook._MAX_STR + 10)
+        rows = [r for r in _codex_call_rows(long_sid)[:2]]
+        rows.append({"timestamp": "2026-11-10T11:00:00.000Z", "type": "response_item",
+                     "payload": {"type": "function_call", "name": "exec_command",
+                                 "arguments": json.dumps({"cmd": big}), "call_id": "call_big"}})
+        (path.parent / "rollout-long.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows))
+        ingest.sweep()
+        pre = _by_tuid(_codex_events(t), "PreToolUse")
+        want, _ = hook.clean_input({"command": "echo " + _SECRET_IN})
+        assert pre["call_secret"]["input"] == want
+        assert "<redacted>" in pre["call_secret"]["input"]["command"]
+        assert "cut" not in pre["call_secret"], "an uncut row carries no cut key"
+        want, cuts = hook.clean_input({"command": big})
+        assert cuts, "the long input must exceed the hook's bound"
+        row = _by_tuid(_codex_events(t, "codex-" + long_sid), "PreToolUse")["call_big"]
+        assert row["input"] == want
+        assert row["cut"] == {"input." + k: v for k, v in cuts.items()}
+        assert len(row["input"]["command"]) <= hook._MAX_STR
+    _with_codex_calls(body)
+
+
+def test_codex_failed_call_counts_in_check_and_show():
+    from llmsnitch import cli, gate, ingest
+    def body(t, path):
+        ingest.sweep()
+        out = io.StringIO()
+        assert cli.cmd_show(_CALLS_SID, out) == 0
+        text = out.getvalue()
+        by_tool = next(l for l in text.splitlines() if "by tool" in l)
+        for want in ("Bash=4", "exec=1", "apply_patch=1"):
+            assert want in by_tool, by_tool
+        assert "2 errors" in text, text
+        out = io.StringIO()
+        rc = gate.cmd_check(dict(gate.DEFAULTS, range="all"), out,
+                            settings_path="/nonexistent")
+        assert rc == 1 and "[CRITICAL]" in out.getvalue() and "errors 2" in out.getvalue(), \
+            out.getvalue()
+    _with_codex_calls(body)
+
+
+def test_codex_force_push_flagged_by_rules_like_claude():
+    from llmsnitch import ingest, rules
+    def body(t, path):
+        hook.handle("PreToolUse", _payload(
+            "PreToolUse", sid="claude-1", tool_name="Bash", tool_use_id="tu1",
+            tool_input={"command": "git push --force origin main"}))
+        hook.handle("PostToolUse", _payload(
+            "PostToolUse", sid="claude-1", tool_name="Bash", tool_use_id="tu1",
+            tool_response={}))
+        ingest.sweep()
+        loaded = rules.load_rules("/nonexistent")
+
+        def key(b):
+            return (b["rule"], b["severity"], b["tool"], b["outcome"], b["excerpt"])
+        claude = [key(b) for b in rules.check_events(loaded, list(store.iter_events("claude-1")))]
+        codex = rules.check_events(loaded, list(store.iter_events(_CALLS_SID)))
+        want = ("force-push", "high", "Bash", "ran", "git push --force origin main")
+        assert claude == [want], claude
+        assert key(codex[0]) == want, codex
+        assert [key(b)[:2] + key(b)[3:] for b in codex[1:]] == [
+            ("force-push", "high", "failed", "git push -f origin dev")], codex
+        out = io.StringIO()
+        assert rules.cmd_rules(["--since", "36500d"], out, config_path="/nonexistent") == 1
+        lines = out.getvalue().splitlines()
+        head = next(i for i, l in enumerate(lines) if l.startswith("== " + _CALLS_SID))
+        tail = lines[head + 1:]
+        tail = tail[:next((i for i, l in enumerate(tail) if l.startswith("== ")), len(tail))]
+        assert any(l.startswith("[HIGH] force-push ran") for l in tail), lines
+    _with_codex_calls(body)
+
+
+def test_codex_output_text_never_stored():
+    from llmsnitch import ingest
+    def body(t, path):
+        raw = path.read_text()
+        for s in (_SECRET_OUT, "MUSTNOTCOPY", "Chunk ID", "Script failed", "Success. Updated"):
+            assert s in raw, "negative control: the Ledger must hold " + s
+        ingest.sweep()
+        files = [p for p in Path(t).rglob("*") if p.is_file() and p != path]
+        assert files
+        for p in files:
+            data = p.read_text()
+            for s in (_SECRET_OUT, "MUSTNOTCOPY", "Chunk ID", "Script failed",
+                      "Success. Updated", _SECRET_IN):
+                assert s not in data, (s, p)
+        events = (t / "sessions" / _CALLS_SID / "events.ndjson").read_text()
+        assert '"echo <redacted>"' in events, "positive control: the input is stored, redacted"
+    _with_codex_calls(body)
+
+
+def test_codex_reingest_when_adapter_version_changes():
+    from llmsnitch import harness, ingest
+    def pre_count(t):
+        return sum(e["event"] == "PreToolUse" for e in _codex_events(t))
+    def body(t, path):
+        assert ingest.sweep() == 1
+        n = pre_count(t)
+        assert n > 0 and ingest.sweep() == 0
+        state = json.loads(ingest._state_path().read_text())
+        assert all("v" in c for c in state.values()), state
+        for c in state.values():
+            del c["v"]                                # a pre-022 cursor
+        ingest._state_path().write_text(json.dumps(state))
+        assert ingest.sweep() == 1 and pre_count(t) == n
+        assert ingest.sweep() == 0
+        entry = harness.HARNESSES["codex"]
+        old = entry["version"]
+        entry["version"] = old + 1
+        try:
+            assert ingest.sweep() == 1 and pre_count(t) == n
+            assert ingest.sweep() == 0
+        finally:
+            entry["version"] = old
+    _with_codex_calls(body)
+
+
+def test_codex_recap_reads_codex_commands():
+    from llmsnitch import ingest, recap
+    def body(t, path):
+        ingest.sweep()
+        recs = recap.collect(0, ids=[_CALLS_SID], config_path="/nonexistent")
+        assert len(recs) == 1 and recs[0]["pushes"], recs
+        assert recs[0]["harness"] == "codex"
+    _with_codex_calls(body)
 
 
 def test_clean_redacts_dict_keys_and_boundary():

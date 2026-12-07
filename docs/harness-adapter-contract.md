@@ -103,9 +103,22 @@ This list is closed: anything beyond it is optional, dossier-documented
 enrichment. T104's test-verifier gate is mechanical — the adapter emits
 the signal set from a real or fixture session file, or the run does not
 advance. Gate signals the adapter cannot supply (a format records no
-errors) are skipped **visibly** — `check` output says so
-(`health: n/a — codex sessions record no error events`), following the
+errors) are skipped **visibly** — `check` and `show` print the session's
+partial note (`health: partial — <note>`), following the
 honest-disablement precedent.
+
+#### Per-call rows (optional enrichment)
+
+- An adapter may write `PreToolUse` and outcome (`PostToolUse` /
+  `PostToolUseFailure`) rows in the hook's shape, paired by `tool_use_id`.
+- The codex adapter does (plan 022): one `PreToolUse` row per `function_call`
+  / `custom_tool_call`, `exec_command` and `exec` cells with a `cmd` literal
+  stored as `Bash` with `input.command` (codex name kept in `native_tool`),
+  other tools under their own names. The outcome comes only from the exit
+  marker in the output header (`Process exited with code N`, `Exit code N`,
+  `Script completed|failed`); no marker, no outcome row.
+- The error count then derives from failed outcome rows.
+- A session with no call rows keeps a partial note.
 
 ### C5 — Canonical event row and store shape
 
@@ -130,10 +143,13 @@ records only. Message/prompt/response bodies are never copied into the
 store.** What is never copied cannot leak — this is the primary PII
 sanitization, by structure rather than by pattern.
 
-Tool inputs/outputs that are copied get the full existing treatment before
-disk: `hook._clean` depth-walk, `_SECRET` redaction, the NFKC canonical
-fold from `.research/unicode-evasion-redaction.md`, 2000-char string
-caps. Only the redacted copy exists in our store.
+Tool inputs are copied only through `hook.clean_input` (depth-walk,
+`_SECRET` redaction, the NFKC canonical fold from
+`.research/unicode-evasion-redaction.md`, the hook's string bound, recorded
+cuts). Only the redacted copy exists in our store.
+
+Tool output text is never copied. An adapter may read an output only to
+extract an exit status from its header. It stores the status, never the text.
 
 If message-body ingestion is ever wanted, free-text PII redaction becomes
 a dedicated research effort first — it is out of this contract.
@@ -153,6 +169,8 @@ pricing table was removed together with the cost axis.
   formats) or content hash (for rewritten formats/SQLite). Corrupt or
   missing state ⇒ full re-sweep, never a crash (fail-tolerant read, same
   pattern as the notifier's hot state).
+- The cursor carries the adapter version (`v`). A cursor whose `v` differs
+  from the entry's `version` is stale and forces a re-ingest of that file.
 - Re-ingesting is idempotent: the same native session re-swept updates its
   store entry in place (keyed by the namespaced session id).
 

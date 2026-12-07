@@ -1,6 +1,6 @@
 """Ledger ingest sweep (contract C8): lazy + explicit, incremental, no daemon.
 
-Cursors live in <base>/ingest-state.json: path -> {mtime, size}. A changed
+Cursors live in <base>/ingest-state.json: path -> {mtime, size, v}. A changed
 file is re-parsed whole and its store entry rewritten in place (idempotent,
 keyed by the namespaced session id) — correctness over byte-offset cleverness
 while parsers need whole-file context (first session_meta, running model).
@@ -104,17 +104,19 @@ def sweep():
         parser = entry.get("parser")
         if not parser:
             continue
+        ver = entry.get("version")
         for path in _session_files(entry):
             try:
                 st = os.stat(path)
                 cur = state.get(path)
-                if cur and cur.get("mtime") == st.st_mtime and cur.get("size") == st.st_size:
+                if (cur and cur.get("mtime") == st.st_mtime
+                        and cur.get("size") == st.st_size and cur.get("v") == ver):
                     continue
                 parsed = parser(path)
                 if parsed:
                     _write_session(name, path, parsed)
                     updated += 1
-                state[path] = {"mtime": st.st_mtime, "size": st.st_size}
+                state[path] = {"mtime": st.st_mtime, "size": st.st_size, "v": ver}
             except Exception:  # noqa: BLE001 — one bad file never kills the sweep
                 continue
     _save_state(state)
