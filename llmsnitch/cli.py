@@ -23,7 +23,6 @@
   llmsnitch hook <event>      internal — invoked by Claude Code hooks
 """
 
-import re
 import sys
 import time
 from datetime import datetime
@@ -55,7 +54,6 @@ def _fmt_ts(ts):
 
 
 def cmd_list(out, argv=()):
-    # Parse --since Nh|Nd and --harness NAME; unrecognised options → error.
     since_secs = None
     harness_filter = None
     argv = list(argv)
@@ -63,13 +61,10 @@ def cmd_list(out, argv=()):
     while i < len(argv):
         arg = argv[i]
         if arg == "--since" and i + 1 < len(argv):
-            val = argv[i + 1]
-            m = re.match(r'^(\d+)(h|d)$', val)
-            if not m:
-                out.write(f"[ERROR] --since: expected NNh or NNd, got {val!r}\n")
+            since_secs = store.parse_since(argv[i + 1])
+            if since_secs is None:
+                out.write(f"[ERROR] --since: expected NNh or NNd, got {argv[i + 1]!r}\n")
                 return 2
-            n = int(m.group(1))
-            since_secs = n * (3600 if m.group(2) == "h" else 86400)
             i += 2
         elif arg == "--harness" and i + 1 < len(argv):
             harness_filter = argv[i + 1]

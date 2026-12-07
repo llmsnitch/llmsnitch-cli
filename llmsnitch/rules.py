@@ -87,7 +87,6 @@ DEFAULT_RULES = [
 ]
 
 _DEFAULT_WINDOW = 7 * 86400  # seconds
-_SINCE_RE = re.compile(r"(\d+)([hd])")
 
 
 def load_rules(path=None):
@@ -152,23 +151,22 @@ def _input_text(ev):
     return json.dumps(inp)
 
 
+_OUTCOME = {"PostToolUse": "ran", "PostToolUseFailure": "failed", "PermissionDenied": "denied"}
+
+
+def outcomes(events):
+    """tool_use_id -> (ran|failed|denied, agent_type) from the outcome rows."""
+    out = {}
+    for ev in events:
+        oc = _OUTCOME.get(ev.get("event", ""))
+        if oc and ev.get("tool_use_id"):
+            out[ev["tool_use_id"]] = (oc, ev.get("agent_type"))
+    return out
+
+
 def check_events(rules, events):
     """Return breach dicts in event order."""
-    # outcome map: tool_use_id → ("ran"|"failed"|"denied", agent_type)
-    outcomes = {}
-    for ev in events:
-        etype = ev.get("event", "")
-        tid = ev.get("tool_use_id")
-        if not tid:
-            continue
-        atype = ev.get("agent_type")
-        if etype == "PostToolUse":
-            outcomes[tid] = ("ran", atype)
-        elif etype == "PostToolUseFailure":
-            outcomes[tid] = ("failed", atype)
-        elif etype == "PermissionDenied":
-            outcomes[tid] = ("denied", atype)
-
+    outcome_of = outcomes(events)
     breaches = []
     for ev in events:
         if ev.get("event") != "PreToolUse":
@@ -184,8 +182,8 @@ def check_events(rules, events):
                 continue
             if not rule["rx"].search(text):
                 continue
-            if tid and tid in outcomes:
-                outcome, out_atype = outcomes[tid]
+            if tid and tid in outcome_of:
+                outcome, out_atype = outcome_of[tid]
                 agent_type = out_atype if out_atype is not None else pre_atype
             else:
                 outcome, agent_type = "unknown", pre_atype
@@ -213,15 +211,10 @@ def cmd_rules(argv, out, config_path=None):
             listing = True
         elif arg == "--since":
             i += 1
-            if i >= len(argv):
-                out.write("[ERROR] --since requires a value (e.g. 7d, 24h)\n")
+            window_secs = store.parse_since(argv[i] if i < len(argv) else None)
+            if window_secs is None:
+                out.write("[ERROR] --since: expected NNh or NNd\n")
                 return 2
-            m = _SINCE_RE.fullmatch(argv[i])
-            if not m:
-                out.write(f"[ERROR] invalid --since {argv[i]!r}; use Nh or Nd\n")
-                return 2
-            n, unit = int(m.group(1)), m.group(2)
-            window_secs = n * (3600 if unit == "h" else 86400)
         else:
             out.write(f"[ERROR] unknown argument {arg!r}\n")
             return 2

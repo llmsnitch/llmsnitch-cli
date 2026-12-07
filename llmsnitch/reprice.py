@@ -5,8 +5,6 @@ Exit: 0 ok / 2 bad args.
 """
 
 import glob as _glob
-import os
-import re
 import time
 from pathlib import Path
 
@@ -16,12 +14,7 @@ from .cli import _unique_prefix
 
 
 def _projects_root(pr):
-    if pr is not None:
-        return Path(pr)
-    env = os.environ.get("LLMSNITCH_CLAUDE_PROJECTS")
-    if env:
-        return Path(env)
-    return Path("~/.claude/projects").expanduser()
+    return Path(pr) if pr is not None else Path("~/.claude/projects").expanduser()
 
 
 def find_transcripts(sid, meta, projects_root=None):
@@ -55,13 +48,10 @@ def cmd_reprice(argv, out, projects_root=None):
             dry_run = True
             i += 1
         elif arg == "--since" and i + 1 < len(argv):
-            val = argv[i + 1]
-            m = re.match(r"^(\d+)(h|d)$", val)
-            if not m:
-                out.write(f"[ERROR] --since: expected NNh or NNd, got {val!r}\n")
+            since_secs = store.parse_since(argv[i + 1])
+            if since_secs is None:
+                out.write(f"[ERROR] --since: expected NNh or NNd, got {argv[i + 1]!r}\n")
                 return 2
-            n = int(m.group(1))
-            since_secs = n * (3600 if m.group(2) == "h" else 86400)
             i += 2
         else:
             out.write(f"[ERROR] unknown reprice option: {arg!r}\n")
@@ -101,18 +91,13 @@ def cmd_reprice(argv, out, projects_root=None):
             for ev in store.iter_events(sid)
         )
         new_sub = None
-        new_sub_tok = None
         if not has_live and subs:
             sub_cost = 0.0
-            sub_tok = 0
             for sp in subs:
                 st = _tr.usage_from_transcript(str(sp))
                 if st:
-                    c, tk, _ = _tr.estimate_cost(st)
-                    sub_cost += c
-                    sub_tok += tk
+                    sub_cost += _tr.estimate_cost(st)[0]
             new_sub = round(sub_cost, 4)
-            new_sub_tok = sub_tok
 
         old_cost = meta.get("cost_usd")
         old_sub = meta.get("subagent_cost_usd")
@@ -136,7 +121,6 @@ def cmd_reprice(argv, out, projects_root=None):
                 new_meta.pop("cost_note", None)
             if new_sub is not None:
                 new_meta["subagent_cost_usd"] = new_sub
-                new_meta["subagent_tokens"] = new_sub_tok
             store.write_meta(sid, new_meta)
 
         repriced += 1

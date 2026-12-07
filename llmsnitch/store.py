@@ -242,3 +242,9 @@ def summarize(session_id):
 
 def now():
     return time.time()
+
+
+def parse_since(val):
+    """'12h' / '7d' -> seconds, else None."""
+    m = re.fullmatch(r"(\d+)([hd])", val or "")
+    return int(m.group(1)) * (3600 if m.group(2) == "h" else 86400) if m else None

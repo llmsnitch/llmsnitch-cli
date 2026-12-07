@@ -13,7 +13,6 @@ from .cli import _cost_label, _fmt_ts, _unique_prefix
 
 
 _DEFAULT_WINDOW = 12 * 3600  # seconds
-_SINCE_RE = re.compile(r"(\d+)([hd])")
 
 _COMMIT_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+commit\b")
 
@@ -66,19 +65,7 @@ def collect(since_ts, now=None, ids=None, config_path=None):
         if not window:
             continue
 
-        outcomes = {}
-        for ev in window:
-            etype = ev.get("event", "")
-            tid = ev.get("tool_use_id")
-            if not tid:
-                continue
-            if etype == "PostToolUse":
-                outcomes[tid] = "ran"
-            elif etype == "PostToolUseFailure":
-                outcomes[tid] = "failed"
-            elif etype == "PermissionDenied":
-                outcomes[tid] = "denied"
-
+        outcome_of = rules.outcomes(window)
         meta = store.read_meta(sid)
         cwd = meta.get("cwd", "") or ""
 
@@ -107,7 +94,7 @@ def collect(since_ts, now=None, ids=None, config_path=None):
                 # A PreToolUse without a paired outcome counts as 'unknown' — it may
                 # have run in a session recorded before tool_use_id pairing existed.
                 tid = ev.get("tool_use_id")
-                oc = outcomes.get(tid, "unknown") if tid else "unknown"
+                oc = outcome_of[tid][0] if tid in outcome_of else "unknown"
                 inp = ev.get("input") or {}
 
                 if tool == "Bash":
@@ -167,15 +154,10 @@ def cmd_recap(argv, out, config_path=None):
         arg = argv[i]
         if arg == "--since":
             i += 1
-            if i >= len(argv):
-                out.write("[ERROR] --since requires a value (e.g. 12h, 7d)\n")
+            since_secs = store.parse_since(argv[i] if i < len(argv) else None)
+            if since_secs is None:
+                out.write("[ERROR] --since: expected NNh or NNd\n")
                 return 2
-            m = _SINCE_RE.fullmatch(argv[i])
-            if not m:
-                out.write(f"[ERROR] invalid --since {argv[i]!r}; use Nh or Nd\n")
-                return 2
-            n, unit = int(m.group(1)), m.group(2)
-            since_secs = n * (3600 if unit == "h" else 86400)
             explicit_since = True
         elif arg.startswith("-"):
             out.write(f"[ERROR] unknown argument {arg!r}\n")
