@@ -765,12 +765,11 @@ def test_window_end_cannot_leak_a_partial_credential():
         edge = "A" * 2490 + "ghp_" + "a1B2c3D4e5" * 4 + "x" * 3000
         hook.handle("PreToolUse", _payload("PreToolUse", sid="edge", tool_name="Write",
                                            tool_input={"file_path": "/p/e", "content": edge}))
-        # a string longer than the whole-string window, where the window's end
-        # does fall inside the kept text (a long token redacts to ten
-        # characters): an unclosed quote is dropped
+        # a string whose window end falls inside the kept text (a long token
+        # redacts to ten characters): an unclosed quote is dropped
         head = "s\u200bk-" + "b" * 20 + " " + "x" * 100 + "\n"
         start = 'DB_PASSWORD="hunter two'
-        fill = hook._WHOLE - len(hook._canonical(head)) - len(start) - 5
+        fill = hook._MAX_STR + hook._MARGIN - len(head) - len(start) - 5
         big = (head + " sk-" + "b" * fill + " " + start
                + ' words here and more"' + "z" * 100)
         assert big.index(start) - len(head) - 5 == fill, "fixture drifted"
@@ -783,7 +782,8 @@ def test_window_end_cannot_leak_a_partial_credential():
             assert ev["cut"] == {"input.content": n}, (sid, ev["cut"])
         stored = json.loads((t / "sessions" / "s1" / "events.ndjson").read_text()
                             .splitlines()[0])["input"]["content"]
-        assert 'DB_PASSWORD=<redacted>' in stored and len(stored) <= 2000
+        # the window ends inside the quoted value: the unclosed quote is dropped
+        assert '"' not in stored and len(stored) <= 2000, stored[-40:]
     _with_tmp_store(body)
 
 
@@ -874,12 +874,10 @@ def test_adversarial_large_inputs_stay_inside_the_hook_budget():
 
 def test_strings_past_the_scrub_budget_keep_a_redacted_start():
     def body(t):
-        # the same string redacted with a full window and with a spent budget:
-        # its long token redacts to ten characters, so only the small window
-        # ends inside the kept text, where the guard trims it
+        # however much padding came before, every later string keeps a redacted
+        # start and a cut mark; a long token redacts to ten characters, so the
+        # probe's window end falls inside the kept text and the guard trims it
         probe = ("z" * 500 + " sk-" + "b" * 5000 + " tail words " + "q" * 100_000)
-        fresh = hook.clean_input([probe])[0][0]
-        assert "tail words" in fresh and fresh.startswith("z" * 500), fresh[:40]
         pad = ["x" * 100_000 for _ in range(9)]
         later = [
             "run --password hunter2 " + "y" * 20_000,
@@ -896,12 +894,34 @@ def test_strings_past_the_scrub_budget_keep_a_redacted_start():
             assert "hunter2" not in kept and "ghp_a1B2" not in kept, (i, kept[:60])
             assert len(kept) <= hook._MAX_STR
         assert got[0].startswith("run --password <redacted>")
-        assert got[3] == "z" * 500, got[3][-40:]          # small window, guard applied
+        assert got[3] == "z" * 500, got[3][-40:]          # window end inside kept text: guard
         hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Write",
                                            tool_input=tool_input))
         raw_row, ev = _one_row(t)
         assert "hunter2" not in raw_row and "ghp_a1B2" not in raw_row
         assert ev["cut"][f"input.files.{len(pad)}"] == len(later[0])
+    _with_tmp_store(body)
+
+
+def test_many_small_strings_stay_inside_the_hook_budget():
+    import contextlib
+    import time
+    shapes = {"password": ["--password x " * 342 for _ in range(1600)],        # ~4 KiB each
+              "prose": [("the api key and the token were rotated. " * 100)[:4096]
+                        for _ in range(1600)],
+              "fdfa": ["\ufdfa" * 300 for _ in range(2500)]}
+
+    def body(t):
+        for name, strings in shapes.items():
+            payload = json.dumps({"session_id": "many-" + name, "tool_name": "Write",
+                                  "tool_input": strings}, ensure_ascii=False)
+            times = []
+            for _ in range(3):
+                t0 = time.process_time()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    assert hook.handle("PreToolUse", io.StringIO(payload)) == 0
+                times.append(time.process_time() - t0)
+            assert sorted(times)[1] < 0.5, (name, times)
     _with_tmp_store(body)
 
 

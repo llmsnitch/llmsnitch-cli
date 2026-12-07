@@ -791,14 +791,15 @@ def test_clean_keeps_2000_cap_for_other_callers():
 
 
 def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
-    """Only a string longer than the redaction window (_WHOLE folded characters)
-    is truncated before redaction. A long token redacts to ten characters, so
-    the window's end lands inside the kept text; a token cut by that end must
-    not be stored as a fragment."""
+    """Only a string longer than the redaction window (the cap plus a fixed raw
+    margin) is truncated before redaction. A long token redacts to ten
+    characters, so the window's end lands inside the kept text; a token cut by
+    that end must not be stored as a fragment."""
     from llmsnitch import hook
-    from llmsnitch.hook import _WHOLE, clean_input
+    from llmsnitch.hook import clean_input
+    window = hook._MAX_STR + hook._MARGIN
     head = "s\u200bk-" + "b" * 20 + " " + "x" * 600    # secret visible only folded
-    fill = _WHOLE - 19 - len(hook._canonical(head)) - 5
+    fill = window - 19 - len(head) - 5
     mid = " sk-" + "b" * fill + " "
     s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
     assert s.find("AKIA") == len(head) + len(mid), "fixture drifted"
