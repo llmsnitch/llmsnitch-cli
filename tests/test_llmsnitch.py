@@ -771,6 +771,64 @@ def test_clean_redacts_dict_keys_and_boundary():
     assert len(r) <= 2000, len(r)
 
 
+def test_clean_input_returns_cleaned_and_cuts():
+    from llmsnitch.hook import _MAX_INPUT_STR as B, _clean, clean_input
+    assert clean_input({"command": "ls"}) == ({"command": "ls"}, {})
+    s = "x" * (B - 5) + "sk-" + "a" * 52
+    out, cuts = clean_input(s)
+    assert "sk-" not in out and len(out) <= B, len(out)
+    assert cuts == {"": len(s)}
+    assert clean_input({"sk-aaaaaaaaaaaa": "v"}) == ({"<redacted>": "v"}, {})
+    for o in ({"a": "b" * 1500, "l": [1, "x", {"k": "sk-abcdefghijklmnop1234"}]},
+              "plain", None, 5):
+        assert clean_input(o)[0] == _clean(o), o
+
+
+def test_clean_keeps_2000_cap_for_other_callers():
+    from llmsnitch.hook import _clean
+    assert _clean("x" * 5000) == "x" * 2000
+    assert len(_clean({"c": "x" * 5000})["c"]) == 2000
+
+
+def test_clean_drops_the_unverifiable_tail_of_a_truncated_string():
+    """Invisibles shrink the folded view below the cap, so the end of the
+    window lands inside the kept text. A token cut by that end must not be
+    stored as a fragment."""
+    from llmsnitch.hook import _MAX_INPUT_STR as B, _clean, clean_input
+    for cap, clean in ((2000, _clean), (B, lambda s: clean_input(s)[0])):
+        edge = cap + 256
+        head = "s​k-" + "b" * 20 + " " + "x" * 50    # secret visible only folded
+        mid = "​" * (edge - 19 - len(head))
+        s = head + mid + "AKIA" + "A" * 15 + "A" * 500   # 19 chars fit the window
+        assert s.find("AKIA") == edge - 19, "fixture drifted"
+        out = clean(s)
+        assert "<redacted>" in out and "sk-" not in out
+        assert "AKIAAAAA" not in out, out[-40:]
+    # the same fragment well inside the window is untouched (nothing matched)
+    assert "AKIA" in _clean("AKIA" + "A" * 10)
+
+
+def test_clean_input_folds_an_expanding_string_in_bounded_time():
+    """U+FDFA folds to 18 characters; folding the whole string would cost
+    ~140 ms. Only the kept window is folded, the secret in it is still found,
+    and the cut is marked."""
+    import time
+    from llmsnitch.hook import _MAX_INPUT_STR as B, clean_input
+    s = "s​k-" + "b" * 20 + " " + "ﷺ" * (B + 300)
+    t0 = time.perf_counter()
+    out, cuts = clean_input(s)
+    assert time.perf_counter() - t0 < 0.1
+    assert "sk-" not in out and out.startswith("<redacted> "), out[:30]
+    assert len(out) <= B and cuts == {"": len(s)}, (len(out), cuts)
+
+
+def test_clean_redacts_a_dict_key_straddling_100():
+    from llmsnitch.hook import _clean
+    key = "k" * 95 + "sk-" + "a" * 40
+    (stored,) = _clean({key: 1})
+    assert "sk-" not in stored and len(stored) <= 100, stored
+
+
 def test_new_files_created_0600():
     def body(t):
         store.append_event("s1", {"ts": 1.0, "event": "PreToolUse"})

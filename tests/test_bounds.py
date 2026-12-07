@@ -360,7 +360,9 @@ def _rules(*argv):
 
 
 def _pre(off, tid="t1"):
-    extra = {"tool": "Bash", "input": {"command": "ls"}}
+    from llmsnitch import hook
+    # a row the current hook writes: marked as recorded under plan 021
+    extra = {"tool": "Bash", "input": {"command": "ls"}, "bound": hook._MAX_INPUT_STR}
     if tid:
         extra["tool_use_id"] = tid
     return ("PreToolUse", off, extra)
@@ -788,6 +790,116 @@ def test_show_builds_line_is_not_recorded_or_the_string_entries():
             meta["builds"] = bad
             store.write_meta("s1", meta)
             assert f"build     {want}\n" in _show(), (bad, _show())
+    _with_tmp_store(body)
+
+
+_OLD_PRE = ("PreToolUse", 0, {"tool": "Bash", "input": {"command": "ls"},
+                              "tool_use_id": "o"})   # a row from before plan 021: no bound
+
+
+def _recap(*argv):
+    from llmsnitch import recap
+    buf = io.StringIO()
+    rc = recap.cmd_recap(list(argv), buf, config_path="/nonexistent")
+    return rc, buf.getvalue()
+
+
+def test_rules_says_strings_before_first_bound_row_may_be_cut():
+    def body(t):
+        _seed("s0", [_OLD_PRE], base=_noon(4))
+        _seed("s1", _ALL_KINDS, base=_noon(3))
+        rc, text = _rules()
+        assert rc == 0, text
+        assert (f"partial — strings recorded before {_day(_noon(3))} may be cut at "
+                "2,000 characters without a mark\n") in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_record_without_bound_rows_says_strings_may_be_cut():
+    import time
+    def body(t):
+        _seed("s1", [_OLD_PRE], base=time.time() - 5)
+        _rc, text = _rules()
+        assert ("partial — recorded strings may be cut at 2,000 characters "
+                "without a mark\n") in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_window_of_bound_rows_prints_no_strings_line():
+    def body(t):
+        _seed("s1", _ALL_KINDS, base=_noon(3))
+        _rc, text = _rules()
+        assert "may be cut" not in text, text
+    _with_tmp_store(body)
+
+
+def test_rules_sees_a_breach_past_the_old_cut():
+    from llmsnitch import hook
+    def body(t):
+        cmd = "echo " + "x" * 3000 + "; git push --force origin main"
+        hook.handle("PreToolUse", _payload("PreToolUse", tool_name="Bash",
+                                           tool_use_id="f1", tool_input={"command": cmd}))
+        hook.handle("PostToolUse", _payload("PostToolUse", tool_name="Bash",
+                                            tool_use_id="f1", tool_response={"stdout": ""}))
+        rc, text = _rules()
+        assert rc == 1, text
+        assert "force-push ran" in text, text
+    _with_tmp_store(body)
+
+
+def test_command_regexes_stay_linear_on_a_whitespace_run():
+    """A 200,000-character command is now stored whole, so a delimiter followed
+    by `\\s*` over a long newline run must not cost O(n^2)."""
+    import time
+    from llmsnitch import recap, rules
+    loaded = rules.load_rules("/nonexistent")
+    t0 = time.perf_counter()
+    for cmd in ("\n" * 200_000, "\n \t" * 66_000):
+        ev = {"ts": 1.0, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}
+        assert rules.check_events(loaded, [ev]) == []
+        assert not recap._COMMIT_RE.search(cmd) and not recap._PR_RE.search(cmd)
+        assert not recap._PUSH_RE.search(cmd)
+    assert time.perf_counter() - t0 < 2.0, "whitespace run is quadratic again"
+    for cmd in ("echo x\n\n \n  git push --force origin main", ";\n git push --force"):
+        ev = {"ts": 1.0, "event": "PreToolUse", "tool": "Bash", "input": {"command": cmd}}
+        assert [b["rule"] for b in rules.check_events(loaded, [ev])] == ["force-push"], cmd
+        assert recap._PUSH_RE.search(cmd), cmd
+
+
+def test_recap_says_old_strings_may_be_cut():
+    def body(t):
+        _seed("s0", [_OLD_PRE], base=_noon(4))
+        _seed("s1", _ALL_KINDS, base=_noon(3))
+        rc, text = _recap("--since", "7d")
+        assert rc == 0, text
+        assert (f"partial — strings recorded before {_day(_noon(3))} may be cut at "
+                "2,000 characters without a mark\n") in text, text
+    _with_tmp_store(body)
+
+
+def test_recap_prints_no_strings_line_over_bound_rows():
+    def body(t):
+        _seed("s1", _ALL_KINDS, base=_noon(1))
+        rc, text = _recap("--since", "7d")
+        assert rc == 0, text
+        assert "may be cut" not in text, text
+    _with_tmp_store(body)
+
+
+def test_recap_without_a_bound_row_says_strings_may_be_cut():
+    import time
+    def body(t):
+        _seed("s1", [_OLD_PRE], base=time.time() - 5)
+        _rc, text = _recap("--since", "1h")
+        assert ("partial — recorded strings may be cut at 2,000 characters "
+                "without a mark\n") in text, text
+    _with_tmp_store(body)
+
+
+def test_recap_window_without_rows_prints_no_strings_line():
+    def body(t):
+        _rc, text = _recap("--since", "1h")
+        assert "may be cut" not in text, text
     _with_tmp_store(body)
 
 

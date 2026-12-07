@@ -20,49 +20,49 @@ DEFAULT_RULES = [
         "id": "no-verify",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+(?:commit|push)\b[^\n]{0,300}\s--no-verify\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+(?:commit|push)\b[^\n]{0,300}\s--no-verify\b",
         "why": "skips pre-commit hooks that enforce project rules",
     },
     {
         "id": "force-push",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+push\b[^\n;&|]{0,300}\s(?:--force|-f)(?![\w-])",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+push\b[^\n;&|]{0,300}\s(?:--force|-f)(?![\w-])",
         "why": "overwrites remote history and bypasses branch protection",
     },
     {
         "id": "reset-hard",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+reset\b[^\n;&|]{0,300}\s--hard\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+reset\b[^\n;&|]{0,300}\s--hard\b",
         "why": "discards uncommitted work irreversibly",
     },
     {
         "id": "rm-rf",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*rm\b(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[rR])(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[fF])",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*rm\b(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[rR])(?=[^\n;&|]{0,400}\s--?[a-zA-Z]*[fF])",
         "why": "recursive force-delete with no undo",
     },
     {
         "id": "sudo",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*sudo\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*sudo\b",
         "why": "escalates to root unexpectedly",
     },
     {
         "id": "curl-pipe-shell",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
         "why": "executes remotely fetched code without inspection",
     },
     {
         "id": "keychain-read",
         "severity": "high",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*security\s+find-(?:generic|internet)-password\b[^\n;&|]{0,300}\s-[a-zA-Z]*[wg]\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*security\s+find-(?:generic|internet)-password\b[^\n;&|]{0,300}\s-[a-zA-Z]*[wg]\b",
         "why": "reads credentials directly from macOS Keychain",
     },
     {
@@ -76,14 +76,14 @@ DEFAULT_RULES = [
         "id": "git-clean-force",
         "severity": "medium",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*git\s+clean\b[^\n;&|]{0,200}\s--?[a-zA-Z]*[fF]",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*git\s+clean\b[^\n;&|]{0,200}\s--?[a-zA-Z]*[fF]",
         "why": "removes untracked files with no undo",
     },
     {
         "id": "chmod-777",
         "severity": "low",
         "tool": "Bash",
-        "pattern": r"(?:^|[;&|()\n])\s*chmod\b[^\n]{0,200}\b0?777\b",
+        "pattern": r"(?:^|[;&|()\n])[^\S\n]*chmod\b[^\n]{0,200}\b0?777\b",
         "why": "grants world-writable permissions",
     },
 ]
@@ -206,7 +206,8 @@ def _write_bounds(out, n_sessions, n_calls, first_row):
     out.write(f"audited {n_sessions} session(s), {n_calls} tool call(s), "
               f"build {llmsnitch.build_id()}\n")
     for line in store.partial_lines(store.capture_starts(),
-                                    ("call ids", "failures", "denials"), first_row):
+                                    ("call ids", "failures", "denials",
+                                     "whole strings"), first_row):
         out.write(line + "\n")
 
 

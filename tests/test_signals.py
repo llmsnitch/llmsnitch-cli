@@ -76,6 +76,7 @@ def test_failure_row_fields():
         assert ev["error"] is True
         assert "interrupted" not in ev
         assert "error_excerpt" in ev
+        assert "cut" not in ev
     _with_tmp_store(body)
 
 
@@ -125,6 +126,7 @@ def test_failure_excerpt_cap():
             "PostToolUseFailure", error=long_err, is_interrupt=False))
         ev = list(store.iter_events("s1"))[0]
         assert len(ev["error_excerpt"]) <= 400
+        assert ev["cut"] == {"error_excerpt": 2000}
     _with_tmp_store(body)
 
 
@@ -143,6 +145,7 @@ def test_permission_denied_row_fields():
         assert ev["tool_use_id"] == "tu3"
         assert "reason" in ev
         assert len(ev["reason"]) <= 400
+        assert "cut" not in ev
     _with_tmp_store(body)
 
 
@@ -163,6 +166,7 @@ def test_permission_denied_reason_cap():
             "PermissionDenied", reason="r" * 2000))
         ev = list(store.iter_events("s1"))[0]
         assert len(ev["reason"]) <= 400
+        assert ev["cut"] == {"reason": 2000}
     _with_tmp_store(body)
 
 
@@ -451,6 +455,183 @@ def test_cmd_check_coverage_does_not_change_exit_code():
         rc_none = gate.cmd_check(dict(gate.DEFAULTS), out_none,
                                  settings_path=str(Path(t) / "missing.json"))
         assert rc_old == rc_none, f"exit codes differ: {rc_old} vs {rc_none}"
+    _with_tmp_store(body)
+
+
+# ── Long strings kept whole, cuts marked (plan 021) ───────────────────────────
+
+B = hook._MAX_INPUT_STR
+
+
+def _one_row(t):
+    """The raw text and the one stored row of session s1."""
+    raw = (t / "sessions" / "s1" / "events.ndjson").read_text()
+    return raw, json.loads(raw.splitlines()[0])
+
+
+def test_long_write_kept_whole_and_redacted():
+    def body(t):
+        tok = SECRET + "\n"
+        n = 50_000 - 3 * len(tok)
+        filler = ("def f(x):\n    return x + 1\n" * 2000)[:n]
+        content = tok + filler[:n // 2] + tok + filler[n // 2:] + tok
+        assert len(content) == 50_000
+        rc = hook.handle("PreToolUse", _payload(
+            "PreToolUse", tool_name="Write",
+            tool_input={"file_path": "/p/f.py", "content": content}))
+        raw, ev = _one_row(t)
+        assert rc == 0
+        assert SECRET not in raw
+        assert ev["input"]["content"] == content.replace(SECRET, "<redacted>")
+        assert "cut" not in ev
+        assert ev["bound"] == hook._MAX_INPUT_STR
+    _with_tmp_store(body)
+
+
+def test_string_over_bound_is_cut_with_original_length():
+    def body(t):
+        content = "x" * (B - 6) + " " + SECRET + " " + "y" * 5000
+        hook.handle("PreToolUse", _payload(
+            "PreToolUse", tool_name="Write",
+            tool_input={"file_path": "/p/f.py", "content": content}))
+        raw, ev = _one_row(t)
+        stored = ev["input"]["content"]
+        assert len(stored) == B
+        assert "sk-" not in stored
+        assert SECRET not in raw
+        assert ev["cut"] == {"input.content": len(content)}
+    _with_tmp_store(body)
+
+
+def test_cut_paths_name_nested_strings():
+    def body(t):
+        ins = [{"file_path": "/p", "edits": [{"old_string": "a", "new_string": "z" * (B + 1)}]},
+               "q" * (B + 2),
+               {SECRET: "w" * (B + 1)}]
+        want = [{"input.edits.0.new_string": B + 1},
+                {"input": B + 2},
+                {"input.<redacted>": B + 1}]
+        for tin in ins:
+            hook.handle("PreToolUse", _payload(
+                "PreToolUse", sid="p", tool_name="Edit", tool_input=tin))
+        raw = (t / "sessions" / "p" / "events.ndjson").read_text()
+        assert SECRET not in raw
+        got = [json.loads(line)["cut"] for line in raw.splitlines()]
+        assert got == want, got
+    _with_tmp_store(body)
+
+
+def test_uncut_rows_carry_no_cut_key():
+    def body(t):
+        hook.handle("PreToolUse", _payload(
+            "PreToolUse", tool_name="Bash", tool_input={"command": "ls"}))
+        hook.handle("PostToolUse", _payload(
+            "PostToolUse", tool_name="Bash", tool_response={"stdout": "ok"}))
+        hook.handle("PostToolUseFailure", _payload(
+            "PostToolUseFailure", tool_name="Bash", error="boom"))
+        hook.handle("PermissionDenied", _payload(
+            "PermissionDenied", tool_name="Bash", reason="no"))
+        evs = list(store.iter_events("s1"))
+        assert [e["event"] for e in evs] == [
+            "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"]
+        for e in evs:
+            assert "cut" not in e, e
+        assert evs[0]["bound"] == B
+        assert all("bound" not in e for e in evs[1:])
+    _with_tmp_store(body)
+
+
+def test_failure_excerpt_cut_records_original_length():
+    def body(t):
+        error = "Exit code 1\n" + "e" * 1000
+        hook.handle("PostToolUseFailure", _payload(
+            "PostToolUseFailure", tool_name="Bash", error=error))
+        ev = list(store.iter_events("s1"))[0]
+        assert len(ev["error_excerpt"]) == 400
+        assert ev["cut"] == {"error_excerpt": len(error)}
+    _with_tmp_store(body)
+
+
+def test_post_tool_use_error_excerpt_cut_records_original_length():
+    def body(t):
+        resp = {"is_error": True, "content": "e" * 1000}
+        hook.handle("PostToolUse", _payload(
+            "PostToolUse", tool_name="Bash", tool_response=resp))
+        ev = list(store.iter_events("s1"))[0]
+        assert ev["cut"] == {"error_excerpt": len(json.dumps(resp))}
+        assert len(ev["error_excerpt"]) == 400
+    _with_tmp_store(body)
+
+
+def test_permission_denied_reason_cut_records_original_length():
+    def body(t):
+        hook.handle("PermissionDenied", _payload(
+            "PermissionDenied", tool_name="Bash", reason="r" * 1000))
+        ev = list(store.iter_events("s1"))[0]
+        assert ev["cut"] == {"reason": 1000}
+        assert len(ev["reason"]) == 400
+    _with_tmp_store(body)
+
+
+def test_excerpt_shortened_by_redaction_is_not_marked_cut():
+    def body(t):
+        error = "e" * 390 + SECRET
+        assert len(error) == 413
+        hook.handle("PostToolUseFailure", _payload(
+            "PostToolUseFailure", tool_name="Bash", error=error))
+        ev = list(store.iter_events("s1"))[0]
+        assert ev["error_excerpt"] == "e" * 390 + "<redacted>"
+        assert "cut" not in ev
+    _with_tmp_store(body)
+
+
+def test_hook_at_and_beyond_bound_returns_zero_prints_nothing():
+    import contextlib
+    import time
+
+    def body(t):
+        def write(c):
+            return {"tool_name": "Write",
+                    "tool_input": {"file_path": "/p", "content": c}}
+        pre = [write("a" * B), write("a" * (B + 1)), write("a" * (4 * B)),
+               write(("a​" * B)[:B + 1]),
+               {"tool_name": "Write",
+                "tool_input": {f"k{i}": "s" * (B + 1) for i in range(3)}},
+               {"tool_name": "Write", "tool_input": 5}]
+        deep = cur = {}
+        for _ in range(10):
+            cur["d"] = {}
+            cur = cur["d"]
+        pre.append({"tool_name": "Write", "tool_input": deep})
+        stdins = [_payload("PreToolUse", **kw) for kw in pre]
+        stdins += [io.StringIO(g)
+                   for g in ("not json {{{", "", '"just a string"', "[1,2]")]
+        for stdin in stdins:
+            buf = io.StringIO()
+            t0 = time.perf_counter()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = hook.handle("PreToolUse", stdin)
+            assert rc == 0
+            assert buf.getvalue() == ""
+            assert time.perf_counter() - t0 < 0.5
+    _with_tmp_store(body)
+
+
+def test_stop_reads_events_only_without_started_at():
+    def body(t):
+        calls = []
+        real = hook._first_ts
+        hook._first_ts = lambda sid: (calls.append(sid), real(sid))[1]
+        try:
+            hook.handle("PreToolUse", _payload(
+                "PreToolUse", tool_name="Bash", tool_input={"command": "ls"}))
+            assert hook.handle("Stop", _payload("Stop")) == 0
+            first = store.read_meta("s1")["started_at"]
+            assert hook.handle("Stop", _payload("Stop")) == 0
+            assert store.read_meta("s1")["started_at"] == first
+        finally:
+            hook._first_ts = real
+        assert calls == ["s1"], calls
     _with_tmp_store(body)
 
 

@@ -33,7 +33,19 @@ _SECRET = re.compile(
     r")"
 )
 
-_MAX_STR = 2000   # per-string cap: traces are for auditing, not archiving blobs
+# Caps every string that is not under a call's tool input, and every tool-input
+# string recorded before plan 021 (those rows carry no "bound").
+_MAX_STR = 2000
+# Plan 021: per-string bound for a call's tool input. Measured in process with
+# real redaction: a string at this size adds <= ~10 ms (worst shape: zero-width
+# or NFKC), every shape linear. 1,000,000 would add ~46 ms; the 25 ms budget
+# is why it is not larger.
+_MAX_INPUT_STR = 200_000
+# Redaction window past a cap: wide enough for every _SECRET shape's minimum.
+_MARGIN = 256
+# Where a window ends inside kept text, a token can be cut short of its
+# minimum length and stay unmatched. The longest such prefix is 42 characters.
+_TAIL = 64
 
 # UTR #36 / UAX #9 invisible + bidi + variation-selector + Tag codepoints.
 # Matches Ramparts src/normalize.rs::is_invisible — see
@@ -71,30 +83,94 @@ def _canonical(s):
     return unicodedata.normalize("NFKC", s)
 
 
-def _clean(obj, depth=0):
+_FOLD_CHUNK = 4096
+
+
+def _fold(s, need):
+    """(_canonical(s), False), except that once `need` folded characters are
+    in hand the rest is left unfolded and the flag is True. NFKC can expand a
+    character 18-fold, so folding all of a 200,000-character string costs
+    ~140 ms; the caller keeps only `need` characters of it."""
+    if s.isascii():
+        return s, False
+    s = _INV_RE.sub("", s)
+    out, n = [], 0
+    for i in range(0, len(s), _FOLD_CHUNK):
+        out.append(unicodedata.normalize("NFKC", s[i:i + _FOLD_CHUNK]))
+        n += len(out[-1])
+        if n >= need and i + _FOLD_CHUNK < len(s):
+            return "".join(out), True
+    return "".join(out), False
+
+
+def _redact(obj, cap):
+    """(kept text, text was lost) for one string."""
+    # 256-char margin past the cap: redact first, cut second, so a
+    # secret straddling the cut is matched before the truncation
+    # strands an unmatchable fragment. 256 covers every _SECRET shape.
+    s = obj[:cap + _MARGIN]
+    red = None
+    truncated = len(obj) > len(s)
+    canon, folded_short = _fold(s, cap + _MARGIN)
+    if canon != s:
+        red_c = _SECRET.sub("<redacted>", canon)
+        if red_c != canon:
+            # A secret only visible after folding (zero-width split,
+            # fullwidth homoglyph, bidi override). Store the redacted
+            # canonical view — losing the original bytes is the right
+            # trade for a secret; benign non-ASCII takes the raw path.
+            red = red_c
+            truncated = truncated or folded_short
+    if red is None:
+        red = _SECRET.sub("<redacted>", s)
+    lost = truncated or len(red) > cap
+    if truncated:
+        # Folding and redaction can leave the window's end inside the kept
+        # text; a token cut off there is a fragment no pattern matches.
+        red = red[:max(0, len(red) - _TAIL)]
+    return red[:cap], lost
+
+
+def _walk(obj, cap, path, cuts, depth=0):
+    """Redacted copy of obj, every string held to cap. When cuts is a dict,
+    each string that lost text is recorded in it under its dotted path."""
     if depth > 6:
         return "<deep>"
     if isinstance(obj, str):
-        # 256-char margin past the cap: redact first, cut second, so a
-        # secret straddling the cut is matched before the truncation
-        # strands an unmatchable fragment. 256 covers every _SECRET shape.
-        s = obj[:_MAX_STR + 256]
-        canon = _canonical(s)
-        if canon != s:
-            red_c = _SECRET.sub("<redacted>", canon)
-            if red_c != canon:
-                # A secret only visible after folding (zero-width split,
-                # fullwidth homoglyph, bidi override). Store the redacted
-                # canonical view — losing the original bytes is the right
-                # trade for a secret; benign non-ASCII takes the raw path.
-                return red_c[:_MAX_STR]
-        return _SECRET.sub("<redacted>", s)[:_MAX_STR]
+        red, lost = _redact(obj, cap)
+        if cuts is not None and lost:
+            cuts[".".join(path)] = len(obj)
+        return red
     if isinstance(obj, dict):
-        return {_clean(str(k)[:100], depth + 1): _clean(v, depth + 1)
-                for k, v in list(obj.items())[:50]}
+        out = {}
+        for k, v in list(obj.items())[:50]:
+            key = _walk(str(k), 100, path, None, depth + 1)
+            out[key] = _walk(v, cap, path + (key,), cuts, depth + 1)
+        return out
     if isinstance(obj, list):
-        return [_clean(v, depth + 1) for v in obj[:50]]
+        return [_walk(v, cap, path + (str(i),), cuts, depth + 1)
+                for i, v in enumerate(obj[:50])]
     return obj
+
+
+def _clean(obj, depth=0):
+    return _walk(obj, _MAX_STR, (), None, depth)
+
+
+def clean_input(obj):
+    """(cleaned, cuts) for a call's tool input (plan 021, interface I1).
+
+    cleaned is _clean(obj) with every string held to _MAX_INPUT_STR. cuts maps
+    the dotted path of each string that lost text (stored dict key or list
+    index per segment, "" for a top-level string) to its original length."""
+    cuts = {}
+    return _walk(obj, _MAX_INPUT_STR, (), cuts), cuts
+
+
+def _excerpt(s, cap=400):
+    """(kept text, original length if text was lost else None)."""
+    red, lost = _redact(s, cap)
+    return red, (len(s) if lost else None)
 
 
 def _is_error(resp):
@@ -132,24 +208,35 @@ def handle(event_name, stdin=None):
             ev["tool_use_id"] = _clean(str(tuid))[:100]
 
         if event_name == "PreToolUse":
-            ev["input"] = _clean(payload.get("tool_input"))
+            ev["input"], cuts = clean_input(payload.get("tool_input"))
+            ev["bound"] = _MAX_INPUT_STR
+            if cuts:
+                ev["cut"] = {("input." + p if p else "input"): n
+                             for p, n in cuts.items()}
         elif event_name == "PostToolUse":
             resp = payload.get("tool_response")
             err = _is_error(resp)
             ev["error"] = err
             if err:  # keep an excerpt only on failure — successes stay lean
-                ev["error_excerpt"] = _clean(json.dumps(resp)[:656])[:400] if resp else ""
+                text, n = _excerpt(json.dumps(resp)) if resp else ("", None)
+                ev["error_excerpt"] = text
+                if n is not None:
+                    ev["cut"] = {"error_excerpt": n}
         elif event_name == "PostToolUseFailure":
             interrupted = bool(payload.get("is_interrupt"))
             ev["error"] = not interrupted
             if interrupted:
                 ev["interrupted"] = True
             err_str = str(payload.get("error") or "")
-            # Redact first (256-char margin past the 400 cap covers every _SECRET shape),
-            # then cut — a secret straddling position 400 is matched before truncation.
-            ev["error_excerpt"] = _clean(err_str[:656])[:400]
+            text, n = _excerpt(err_str)
+            ev["error_excerpt"] = text
+            if n is not None:
+                ev["cut"] = {"error_excerpt": n}
         elif event_name == "PermissionDenied":
-            ev["reason"] = _clean(str(payload.get("reason") or ""))[:400]
+            text, n = _excerpt(str(payload.get("reason") or ""))
+            ev["reason"] = text
+            if n is not None:
+                ev["cut"] = {"reason": n}
         elif event_name == "SubagentStop":
             tp = payload.get("agent_transcript_path")
             if tp:
@@ -172,7 +259,8 @@ def _finalize(sid, payload):
     """On Stop: fold transcript usage into meta.json."""
     meta = store.read_meta(sid)
     meta["session_id"] = sid
-    meta.setdefault("started_at", _first_ts(sid) or store.now())
+    if "started_at" not in meta:   # _first_ts reads the whole events file
+        meta["started_at"] = _first_ts(sid) or store.now()
     meta["ended_at"] = store.now()
     meta["cwd"] = _clean(str(payload.get("cwd") or ""))
     tp = payload.get("transcript_path")

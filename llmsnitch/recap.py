@@ -14,11 +14,11 @@ from .cli import _fmt_ts, _unique_prefix
 
 _DEFAULT_WINDOW = 12 * 3600  # seconds
 
-_COMMIT_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+commit\b")
+_COMMIT_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*git(?:\s+-C\s+\S+)?\s+commit\b")
 
-_PUSH_RE = re.compile(r"(?:^|[;&|()\n])\s*git(?:\s+-C\s+\S+)?\s+push\b([^\n;&|]*)")
+_PUSH_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*git(?:\s+-C\s+\S+)?\s+push\b([^\n;&|]*)")
 
-_PR_RE = re.compile(r"(?:^|[;&|()\n])\s*gh\s+pr\s+create\b")
+_PR_RE = re.compile(r"(?:^|[;&|()\n])[^\S\n]*gh\s+pr\s+create\b")
 
 _WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
@@ -120,8 +120,10 @@ def collect(since_ts, now=None, ids=None, config_path=None):
             and (cwd_pfx is None or not p.startswith(cwd_pfx))
         )
 
+        stamps = [e["ts"] for e in window if isinstance(e.get("ts"), (int, float))]
         result.append({
             "session_id": sid,
+            "first_ts": min(stamps) if stamps else None,
             "harness": meta.get("harness", "claude-code"),
             "cwd": cwd,
             "started_at": meta.get("started_at"),
@@ -262,4 +264,9 @@ def cmd_recap(argv, out, config_path=None):
         f"\n{len(rows)} session(s), {tot_commits} commits, {tot_pushes} pushes,"
         f" {tot_prs} PRs, {tot_breaches} breach(es)\n"
     )
+    firsts = [r["first_ts"] for r in rows
+              if r["harness"] == "claude-code" and r["first_ts"] is not None]
+    for line in store.partial_lines(store.capture_starts(), ("whole strings",),
+                                    min(firsts) if firsts else None):
+        out.write(line + "\n")
     return 0

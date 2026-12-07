@@ -254,9 +254,13 @@ _CAPTURE = {
     "denials": ("permission denials", lambda ev: ev.get("event") == "PermissionDenied"),
     "call ids": ("call ids", lambda ev: ev.get("event") == "PreToolUse"
                  and bool(ev.get("tool_use_id"))),
+    # Rows since plan 021 carry `bound`; before that, input strings were cut
+    # at 2,000 characters without a mark.
+    "whole strings": ("whole strings", lambda ev: ev.get("event") == "PreToolUse"
+                      and "bound" in ev),
 }
 # A row can match a capture kind only if its text holds one of these.
-_CAPTURE_NEEDLES = ("PostToolUseFailure", "PermissionDenied", "tool_use_id")
+_CAPTURE_NEEDLES = ("PostToolUseFailure", "PermissionDenied", "tool_use_id", '"bound":')
 
 
 def capture_starts():
@@ -311,7 +315,9 @@ def partial_lines(starts, kinds, first_row):
     rows could have lacked. `first_row` is the earliest such row in the window
     (None: the window holds none, so no line). A kind with no start date always
     gets a line; one first recorded later gets a line only when a window row
-    lies on an earlier local day than the kind's start day."""
+    lies on an earlier local day than the kind's start day. Kind "whole strings"
+    says earlier strings may be cut at 2,000 characters; the rest say what was
+    not recorded."""
     lines = []
     if first_row is None:
         return lines
@@ -319,9 +325,16 @@ def partial_lines(starts, kinds, first_row):
         label = _CAPTURE[kind][0]
         first = starts.get(kind)
         if first is None:
-            lines.append(f"partial — no {label} recorded")
+            day = ""
         elif _local_day(first_row) < _local_day(first):
-            lines.append(f"partial — no {label} recorded before {_local_day(first)}")
+            day = _local_day(first)
+        else:
+            continue
+        if kind == "whole strings":
+            when = f"strings recorded before {day}" if day else "recorded strings"
+            lines.append(f"partial — {when} may be cut at 2,000 characters without a mark")
+        else:
+            lines.append(f"partial — no {label} recorded" + (f" before {day}" if day else ""))
     return lines
 
 
