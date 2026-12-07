@@ -23,8 +23,8 @@ These are enforced by `tests/test_llmsnitch.py` — a change that breaks any of 
 
 ## Architecture
 
-Two packages ship in the wheel: `llmsnitch` (17 modules) and
-`fs_coil` (~30-module notify layer — scan and dep-audit findings route through it; also provides rendering, monitoring, watcher, dashboard, deny-rules, history, and theming for TUI and patrol surfaces). Key subsystems: `ledger.py` / `digest.py` (read side, `.wayfinder/digest-outlet/map.md`); `notify.py` / `notifier.py` / `classify.py` (routing and classification); `render_*.py` + `report*.py` (display); `light_watcher.py` + `monitor.py` (patrol/watcher surfaces).
+Two packages ship in the wheel: `llmsnitch` (18 modules) and
+`fs_coil` (~30-module notify layer — scan, dep-audit and witness findings route through it; also provides rendering, monitoring, watcher, dashboard, deny-rules, history, and theming for TUI and patrol surfaces). Key subsystems: `ledger.py` / `digest.py` (read side, `.wayfinder/digest-outlet/map.md`); `notify.py` / `notifier.py` / `classify.py` (routing and classification); `render_*.py` + `report*.py` (display); `light_watcher.py` + `monitor.py` (patrol/watcher surfaces).
 
 - `cli.py` — argparse-free dispatch. `hook <event>` is the hot path; everything else is human-facing.
 - `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. Also wired: `PostToolUseFailure`, `PermissionDenied`, `SubagentStop` (appends subagent usage; never rewrites meta — subagents race). On `Stop`, folds transcript usage into `meta.json`.
@@ -36,6 +36,7 @@ Two packages ship in the wheel: `llmsnitch` (17 modules) and
 - `scan.py` / `scanrules.py` — the config-audit surface: rule-pack audit over agent config artifacts; findings route through `fs_coil.notify` as `scan_finding`.
 - `intake.py` / `bulletin.py` / `depaudit.py` — the dep-audit surface (`docs/bulletin-spec.md`, .wayfinder/dep-audit): intake extraction from stored sessions, bulletin cache verify/match, and the assembly that gates criticality on `(malicious ∧ intake) ∨ (intake ∧ kev ∧ exercised)`; findings route as `depaudit_finding`. `bulletin.refresh()` fetches the rolling-release bulletin as a `curl` subprocess (`llmsnitch bulletin refresh`; the daily patrol also runs it at `REFRESH_DAYS` age) — the provider that publishes it is developed independently at `~/Repos/llmsnitch-bulletin`, out of this repo.
 - `rules.py` / `recap.py` — read-side views over stored events: `rules` audits PreToolUse inputs against a house-rule pack (defaults + `[rule.<id>]` in the gate config; outcome paired by `tool_use_id`); `recap` summarizes a window (commits, pushes, PRs, writes outside cwd, subagents, breaches). Never write the store.
+- `witness.py` — the hook-witness surface (`docs/witness-spec.md`): holds Claude Code's own Ledger against the store to find Unwitnessed work; feeds `show`/`recap` lines and the patrol; findings route as `unwitnessed_work`. Reads Ledger metadata only, never content.
 - `patrol.py` — LaunchAgent plist print/`--write` for the daily unattended scan (`com.slav-it.llmsnitch-patrol`); `scan --patrol` stamps `meta.trigger`.
 - `__init__.py` — `__version__`.
 
@@ -54,6 +55,7 @@ llmsnitch scan --waive RULE_ID ARTIFACT --reason TEXT   # ARTIFACT may be a quot
 llmsnitch ingest                       # sweep harness ledgers
 llmsnitch recap [--since 12h] [ID]     # what agents did in a window
 llmsnitch rules [--since 7d] [--list]  # house-rule breaches; exit 0/1/2
+llmsnitch witness [--since Nh|Nd] [ID ...]  # Ledger vs hook record; exit 0/1/2
 llmsnitch patrol [--write]             # daily scan LaunchAgent plist; --write installs it
 llmsnitch depaudit [--waive ...]       # dep-audit; exit 0/1/2
 llmsnitch bulletin refresh             # fetch bulletin now

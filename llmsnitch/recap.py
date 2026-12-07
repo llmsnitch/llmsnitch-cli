@@ -8,7 +8,7 @@ import os
 import re
 import time
 
-from . import rules, store
+from . import rules, store, witness
 from .cli import _fmt_ts, _unique_prefix
 
 
@@ -247,6 +247,11 @@ def cmd_recap(argv, out, config_path=None):
             extra_b = len(breaches) - 5
             if extra_b > 0:
                 out.write(f"+{extra_b} more breaches\n")
+
+        if r["harness"] == "claude-code":
+            wline = witness.recap_line(sid)
+            if wline is not None:
+                out.write(wline + "\n")
 
         tot_commits += r["commits"]
         tot_pushes += len(r["pushes"])

@@ -50,6 +50,7 @@ llmsnitch ingest           # pull in non-Claude harnesses (codex, ...)
 llmsnitch patrol           # print/--write the daily-scan LaunchAgent
 llmsnitch recap            # what your agents did in the last 12h (--since 3d, or an id)
 llmsnitch rules            # house-rule breaches in the last 7d: exit 0 / 1 breach / 2
+llmsnitch witness          # Claude Code work the hook never saw, last 7d: exit 0 / 1 / 2
 ```
 
 A companion CLI, `fs-coil`, reads the notification ledger:

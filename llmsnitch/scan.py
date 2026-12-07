@@ -1100,12 +1100,13 @@ def cmd_scan(argv, out):
                  for f in findings)
     rc = 1 if breach else 0
     if a.patrol_run:
-        # The daily patrol carries both surfaces in one process (T508).
-        # Worst verdict wins; a breach (1) in either surface is never
-        # masked by an operational failure (2) in the other.
-        from . import bulletin, depaudit
+        # The daily patrol carries scan, dep-audit and the hook witness in one
+        # process (T508). Worst verdict wins; a breach (1) in any surface is
+        # never masked by an operational failure (2) in another.
+        from . import bulletin, depaudit, witness
         if bulletin.needs_refresh():
             bulletin.refresh(out)   # failure warns; the audit runs on the old cache
         dep_rc = depaudit.cmd_depaudit(["--format", a.fmt], out)
-        rc = 1 if 1 in (rc, dep_rc) else max(rc, dep_rc)
+        w_rc = witness.patrol(out)
+        rc = 1 if 1 in (rc, dep_rc, w_rc) else max(rc, dep_rc, w_rc)
     return rc

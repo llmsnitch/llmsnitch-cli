@@ -18,6 +18,8 @@
                               what agents did in a window (default 12h)
   llmsnitch rules [--since Nh|Nd] [--list]
                               house-rule breaches (default 7d; exit 0/1/2)
+  llmsnitch witness [--since Nh|Nd] [ID ...]
+                              Unwitnessed work: Ledger vs hook record (default 7d; exit 0/1/2)
   llmsnitch hook <event>      internal — invoked by Claude Code hooks
 """
 
@@ -122,6 +124,9 @@ def cmd_show(token, out):
               f"duration {s['duration_s']}s   ended: {s['ended']}\n"
               f"tools     {s['tool_calls']} calls, {s['errors']} errors, "
               f"health {gate.health(s['tool_calls'], s['errors'])}\n")
+    if s["harness"] == "claude-code":
+        from . import witness
+        out.write(witness.session_line(sid) + "\n")
     if s.get("signals_partial"):   # honest degradation (contract C4)
         out.write(f"health    partial — {s['signals_partial']}\n")
     if s.get("total_tokens"):
@@ -181,6 +186,9 @@ def main(argv=None):
     if cmd == "rules":
         from . import rules
         return rules.cmd_rules(argv[1:], out)
+    if cmd == "witness":
+        from . import witness
+        return witness.cmd_witness(argv[1:], out)
     if cmd == "recap":
         from . import recap
         return recap.cmd_recap(argv[1:], out)
