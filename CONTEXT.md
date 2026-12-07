@@ -224,3 +224,19 @@ pushes, PRs, writes outside the session cwd, subagent fan-out, failures,
 denials, breaches. Pulled by the user (`llmsnitch recap`), never
 pushed. Contrast **Digest**, which summarizes the notify ledger.
 _Avoid_: report, summary, standup
+
+**Unwitnessed work**:
+Work the harness's own **Ledger** shows happening — tool calls emitted,
+files edited, hooks run or failed, tokens spent — with no matching entry in
+the session's hook-recorded events. A hole in the record, whatever the
+cause: hooks unwired, broken, or rewired by the agent itself. Needs two
+accounts of one session, so it exists only for harnesses that have both a
+hook record and a Ledger; where the Ledger is the only account, there is
+nothing to compare.
+_Avoid_: rogue agent, gap, missing events, witness file
+
+**Off-baseline session**:
+A session whose token usage differs in shape, not size alone, from the
+user's own history — reading against writing, model mix, subagent fan-out.
+A behavior signal, never a measure of spend.
+_Avoid_: anomaly, rogue session, burn, overspend
