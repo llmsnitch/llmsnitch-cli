@@ -545,7 +545,7 @@ def test_stop_folds_transcript_cost():
             + "garbage line\n")
         hook.handle("Stop", _payload("Stop", transcript_path=str(tr), cwd="/x"))
         meta = store.read_meta("s1")
-        assert meta["cost_usd"] == 18.0, meta   # 1M*3$ + 1M*15$ per MTok
+        assert meta["cost_usd"] == 12.0, meta   # 1M*2$ + 1M*10$ per MTok
         assert meta["total_tokens"] == 2_000_000
         assert meta["ended_at"] > 0
     _with_tmp_store(body)
@@ -588,14 +588,14 @@ def test_subscription_mode_skips_cost_breach():
     assert not any("cost" in r for r in f[0]["reasons"])
 
 
-def test_fable_falls_to_unknown_default():
-    """Fable pricing is unpublished — the table must not invent a rate."""
+def test_fable_priced_from_table():
+    """Fable-5 is in the pricing table at $10/$50 — must not fall to unknown."""
     totals = {"claude-fable-5": {"input": 1_000_000, "output": 1_000_000,
                                  "cache_read": 0, "cache_create": 0}}
     cost, tokens, unknown = transcript.estimate_cost(totals)
-    assert unknown, "fable must trigger unknown-model note, not an invented price"
-    # Sonnet-tier fallback: 3 + 15 = 18 per MTok
-    assert cost == 18.0, cost
+    assert not unknown, "fable-5 must be priced from table, not fall to unknown"
+    # $10/M input + $50/M output
+    assert cost == 60.0, cost
 
 
 def test_gate_operational_when_empty():
