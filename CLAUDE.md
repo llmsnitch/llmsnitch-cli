@@ -23,11 +23,11 @@ These are enforced by `tests/test_llmsnitch.py` — a change that breaks any of 
 
 ## Architecture
 
-Two packages ship in the wheel: `llmsnitch` (15 modules) and
+Two packages ship in the wheel: `llmsnitch` (17 modules) and
 `fs_coil` (~30-module notify layer — scan and dep-audit findings route through it; also provides rendering, monitoring, watcher, dashboard, deny-rules, history, and theming for TUI and patrol surfaces). Key subsystems: `ledger.py` / `digest.py` (read side, `.wayfinder/digest-outlet/map.md`); `notify.py` / `notifier.py` / `classify.py` (routing and classification); `render_*.py` + `report*.py` (display); `light_watcher.py` + `monitor.py` (patrol/watcher surfaces).
 
 - `cli.py` — argparse-free dispatch. `hook <event>` is the hot path; everything else is human-facing.
-- `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. On `Stop`, folds transcript usage into `meta.json`.
+- `hook.py` — reads one Claude Code hook payload from stdin, redacts, appends one NDJSON line. Also wired: `PostToolUseFailure`, `PermissionDenied`, `SubagentStop` (appends subagent cost; never rewrites meta — subagents race). On `Stop`, folds transcript usage into `meta.json`.
 - `store.py` — the only module that touches disk. Append-only NDJSON; tolerates a truncated tail (in-progress sessions).
 - `transcript.py` — offline cost estimate from the Claude Code transcript's own `usage` records. Pricing table lives here; unknown models fall to sonnet-tier with a `cost_note`, never an invented rate.
 - `gate.py` — pure `evaluate(cfg, summaries)` returning `(verdict, findings)`. Cost gate is disabled in `subscription` mode (default) — most users are on Max/Pro and aren't billed per token; errors and health still gate.
@@ -35,6 +35,7 @@ Two packages ship in the wheel: `llmsnitch` (15 modules) and
 - `harness.py` / `ingest.py` — multi-harness support per `docs/harness-adapter-contract.md`: declarative registry + lazy ledger-first ingestion with cursors (codex is the first non-Claude harness, T106).
 - `scan.py` / `scanrules.py` — the config-audit surface: rule-pack audit over agent config artifacts; findings route through `fs_coil.notify` as `scan_finding`.
 - `intake.py` / `bulletin.py` / `depaudit.py` — the dep-audit surface (`docs/bulletin-spec.md`, .wayfinder/dep-audit): intake extraction from stored sessions, bulletin cache verify/match, and the assembly that gates criticality on `(malicious ∧ intake) ∨ (intake ∧ kev ∧ exercised)`; findings route as `depaudit_finding`. `bulletin.refresh()` fetches the rolling-release bulletin as a `curl` subprocess (`llmsnitch bulletin refresh`; the daily patrol also runs it at `REFRESH_DAYS` age) — the provider that publishes it is developed independently at `~/Repos/llmsnitch-bulletin`, out of this repo.
+- `rules.py` / `recap.py` — read-side views over stored events: `rules` audits PreToolUse inputs against a house-rule pack (defaults + `[rule.<id>]` in the gate config; outcome paired by `tool_use_id`); `recap` summarizes a window (commits, pushes, PRs, writes outside cwd, subagents, breaches). Never write the store.
 - `patrol.py` — LaunchAgent plist print/`--write` for the daily unattended scan (`com.slav-it.llmsnitch-patrol`); `scan --patrol` stamps `meta.trigger`.
 - `__init__.py` — `__version__`.
 
@@ -43,14 +44,16 @@ Data flow: Claude Code hook → `cli hook <event>` → `hook.handle` → `store.
 ## Commands
 
 ```bash
-python3 tests/all.py                 # the whole suite (15 files); stdlib runner, no pytest
+python3 tests/all.py                 # the whole suite (19 files); stdlib runner, no pytest
 python3 tests/test_llmsnitch.py       # any single test file still runs standalone
 pip install -e .                       # dev install; entry point: llmsnitch
 llmsnitch setup                        # print hooks block
 llmsnitch setup --write                # install (from a plain terminal, not inside CC)
-llmsnitch list | show <id> | check     # read-side
+llmsnitch list [--since 2d] [--harness codex] | show <id-prefix> | check
 llmsnitch scan --waive RULE_ID ARTIFACT --reason TEXT   # ARTIFACT may be a quoted fnmatch glob
 llmsnitch ingest                       # sweep harness ledgers
+llmsnitch recap [--since 12h] [ID]     # what agents did in a window
+llmsnitch rules [--since 7d] [--list]  # house-rule breaches; exit 0/1/2
 llmsnitch patrol [--write]             # daily scan LaunchAgent plist; --write installs it
 llmsnitch depaudit [--waive ...]       # dep-audit; exit 0/1/2
 llmsnitch bulletin refresh             # fetch bulletin now

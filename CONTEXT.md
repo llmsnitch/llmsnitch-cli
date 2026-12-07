@@ -203,3 +203,24 @@ with no dossier. Distinct from the `unknown` actor-bucket (which also covers
 an intruder inside *known* territory). Emitted by the scan as
 `unattested_agent_home` (high) / `unattested_agent_worktree` (low).
 _Avoid_: rogue agent, unknown agent
+
+**House rule**:
+A named regex over a recorded tool call's input (usually the Bash command)
+naming behavior the user forbids agents — built-in (`no-verify`,
+`force-push`, …) or declared as `[rule.<id>]` in the gate config. Read-side
+only: evaluated after the fact over stored events, never on the hot path.
+_Avoid_: policy, guardrail, lint rule
+
+**Breach**:
+One PreToolUse matching a house rule, with its outcome paired by
+`tool_use_id`: `ran`, `failed`, `denied`, or `unknown` (sessions recorded
+before pairing). Denied and failed breaches are shown but don't fail the
+gate — the guard worked.
+_Avoid_: violation, hit, offense
+
+**Recap**:
+The read-side summary of what agents did in a time window — commits,
+pushes, PRs, writes outside the session cwd, subagent fan-out, failures,
+denials, breaches, est. cost. Pulled by the user (`llmsnitch recap`), never
+pushed. Contrast **Digest**, which summarizes the notify ledger.
+_Avoid_: report, summary, standup

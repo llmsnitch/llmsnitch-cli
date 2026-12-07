@@ -35,15 +35,21 @@ llmsnitch setup --write  # install it (snapshots settings.json first)
 Run `setup --write` from a plain terminal, not from inside a Claude Code
 session. Start a new agent session and it's recording.
 
+Upgrading? Re-run `llmsnitch setup --write`: newer versions also record tool
+failures, permission denials, and subagent cost. `llmsnitch check` says so
+until the hooks are complete.
+
 ## Use
 
 ```bash
 llmsnitch list             # sessions: tools, errors, health, cost
-llmsnitch show <id>        # one session in detail
+llmsnitch show <id>        # one session in detail (any unique id prefix)
 llmsnitch check            # gate: exit 0 pass / 1 breach / 2 error
 llmsnitch scan             # audit agent configs for risky artifacts
 llmsnitch ingest           # pull in non-Claude harnesses (codex, ...)
 llmsnitch patrol           # print/--write the daily-scan LaunchAgent
+llmsnitch recap            # what your agents did in the last 12h (--since 3d, or an id)
+llmsnitch rules            # house-rule breaches in the last 7d: exit 0 / 1 breach / 2
 ```
 
 A companion CLI, `fs-coil`, reads the notification ledger:
@@ -76,6 +82,27 @@ On Claude Max/Pro you don't pay per token, so in `subscription` mode
 (the default) cost is shown as an estimate (`~$X`) and the cost gate is
 off — errors and health still gate. Switch to `per_token` for
 pass-through billing and the cost ceiling enforces.
+
+## House rules
+
+`llmsnitch rules` checks every recorded tool call against a rule pack —
+built-ins flag `--no-verify`, force pushes, `reset --hard`, `rm -rf`, `sudo`,
+`curl | sh`, keychain reads, and `--dangerously-skip-permissions`. Each breach
+shows whether the command ran, failed, or was denied. Add your own in the same
+config file (`llmsnitch rules --list` shows the effective set):
+
+```ini
+[rule.stash-pop]
+pattern = git\s+stash\s+pop
+severity = low
+why = the stash stack is shared across worktrees
+
+[rules]
+disable = sudo
+```
+
+`severity` is low, medium, or high; a medium or high breach that ran makes
+`llmsnitch rules` exit 1.
 
 ## Development
 
