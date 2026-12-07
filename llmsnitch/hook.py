@@ -155,6 +155,7 @@ def handle(event_name, stdin=None):
                 if totals:
                     ev["tokens"] = transcript.total_tokens(totals)
                     ev["models"] = sorted(totals)
+                    ev["tokens_by_model"] = totals
             # append-only: concurrent subagents would race a meta.json rewrite
         elif event_name == "Stop":
             _finalize(sid, payload)
@@ -178,6 +179,7 @@ def _finalize(sid, payload):
         if totals:
             meta["total_tokens"] = transcript.total_tokens(totals)
             meta["models"] = sorted(totals)
+            meta["tokens_by_model"] = totals
     store.write_meta(sid, meta)
 
 

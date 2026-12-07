@@ -92,7 +92,6 @@ def parse_codex(path):
                 tot = info.get("total_token_usage") if isinstance(info, dict) else None
                 if isinstance(tot, dict):
                     m = models.setdefault(str(model or "unknown"), _zeros())
-                    delta_total = 0
                     for k in _CODEX_TOKEN_FIELDS:
                         v = tot.get(k)
                         if not isinstance(v, (int, float)):
@@ -101,12 +100,6 @@ def parse_codex(path):
                         prev[k] = v
                         if d > 0:               # restated row -> zero delta
                             m[k] += d
-                            if k == "total_tokens":
-                                delta_total = d
-                    if delta_total:
-                        events.append({"ts": ts, "event": "usage",
-                                       "model": str(model or "unknown"),
-                                       "tokens": delta_total})
             elif _codex_error(pt, p):
                 errors += 1
                 events.append({"ts": ts, "event": "harness_error", "kind": str(pt)})
